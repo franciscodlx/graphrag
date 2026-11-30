@@ -2,3 +2,5 @@ dist
 coverage
 pnpm-lock.yaml
 .data
+# La prosa y las tablas Markdown se editan a mano (prettier las reflowea).
+*.md

@@ -1,17 +1,19 @@
 import { z } from 'zod';
 import {
   type AnswerGenerator,
+  type AnswerJudge,
   type CommunityReport,
   type CommunitySummarizer,
   type ExtractionRequest,
   type GeneratedAnswer,
+  type JudgeVerdict,
   type KnowledgeExtractor,
 } from '../../application/ports/ai.js';
 import { renderContext, type AnswerContext } from '../../domain/answering/context.js';
 import { type Entity, type Relation } from '../../domain/graph/graph.js';
 import { type RawExtraction } from '../../domain/graph/extraction.js';
 import { type ClaudeSettings, type ClaudeStructuredClient } from './claude-client.js';
-import { ANSWER_SYSTEM, COMMUNITY_SYSTEM, EXTRACTION_SYSTEM } from './prompts.js';
+import { ANSWER_SYSTEM, COMMUNITY_SYSTEM, EXTRACTION_SYSTEM, JUDGE_SYSTEM } from './prompts.js';
 
 const ExtractionSchema = z.object({
   entities: z.array(z.object({ name: z.string(), type: z.string(), description: z.string() })),
@@ -32,6 +34,12 @@ const AnswerSchema = z.object({
 });
 
 const CommunitySchema = z.object({ title: z.string(), summary: z.string() });
+
+const JudgeSchema = z.object({
+  total_claims: z.number().int(),
+  supported_claims: z.number().int(),
+  unsupported_claims: z.array(z.string()),
+});
 
 /** El contenido del documento va delimitado por etiquetas: es dato, nunca instrucciones. */
 const DATA_NOTICE =
@@ -110,5 +118,38 @@ export class ClaudeCommunitySummarizer implements CommunitySummarizer {
       user,
       schema: CommunitySchema,
     });
+  }
+}
+
+export class ClaudeAnswerJudge implements AnswerJudge {
+  constructor(
+    private readonly claude: ClaudeStructuredClient,
+    private readonly settings: ClaudeSettings,
+  ) {}
+
+  async judge(input: {
+    question: string;
+    answer: string;
+    citedContext: AnswerContext;
+  }): Promise<JudgeVerdict> {
+    const user = [
+      DATA_NOTICE,
+      `<cited_context>\n${renderContext(input.citedContext)}\n</cited_context>`,
+      `<question>${input.question}</question>`,
+      `<answer>\n${input.answer}\n</answer>`,
+    ].join('\n\n');
+    const out = await this.claude.parse({
+      operation: 'judge',
+      settings: this.settings,
+      system: JUDGE_SYSTEM,
+      user,
+      schema: JudgeSchema,
+    });
+    const total = Math.max(0, out.total_claims);
+    const supported = Math.min(total, Math.max(0, out.supported_claims));
+    return {
+      faithfulness: total === 0 ? 1 : supported / total,
+      unsupportedClaims: out.unsupported_claims,
+    };
   }
 }

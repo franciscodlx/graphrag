@@ -45,3 +45,15 @@ export interface CommunitySummarizer {
     relations: readonly (Relation & { sourceName: string; targetName: string })[];
   }): Promise<CommunityReport>;
 }
+
+export interface JudgeVerdict {
+  /** Afirmaciones de la respuesta respaldadas por las citas / afirmaciones totales (0..1). */
+  readonly faithfulness: number;
+  /** Afirmaciones sin respaldo detectadas por el juez. */
+  readonly unsupportedClaims: readonly string[];
+}
+
+/** LLM-as-judge: ¿lo que dice la respuesta está respaldado por el contexto que cita? */
+export interface AnswerJudge {
+  judge(input: { question: string; answer: string; citedContext: AnswerContext }): Promise<JudgeVerdict>;
+}

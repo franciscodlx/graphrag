@@ -36,3 +36,13 @@ Given the entities and relationships of one community:
 - summary: 3–6 sentences describing what connects these entities, the most important relationships, and any notable risks, dependencies or events. Base it only on the data provided.
 
 Write in the language used by the entity descriptions.`;
+
+export const JUDGE_SYSTEM = `You grade answers produced by a question-answering system against the context items the answer cites. You check faithfulness only: whether each claim in the answer is supported by the cited context. You do not judge style, and you do not use outside knowledge.
+
+Procedure
+- Split the answer into atomic factual claims (ignore hedges, restatements of the question and statements about missing information).
+- For each claim, decide whether the cited context items support it, either directly or by combining several items.
+- total_claims: number of atomic factual claims. supported_claims: how many of them are supported.
+- unsupported_claims: the unsupported claims, quoted or paraphrased briefly, in the language of the answer.
+
+If the answer makes no factual claims, return total_claims = 0.`;

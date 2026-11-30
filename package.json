@@ -25,6 +25,7 @@
     "ingest": "tsx --env-file-if-exists=.env src/main/cli/ingest.ts",
     "ask": "tsx --env-file-if-exists=.env src/main/cli/ask.ts",
     "communities": "tsx --env-file-if-exists=.env src/main/cli/ask.ts --communities",
+    "eval": "tsx --env-file-if-exists=.env src/main/cli/eval.ts",
     "demo": "tsx scripts/demo.ts",
     "db:up": "docker compose up -d postgres",
     "up": "docker compose --profile app up -d --build",

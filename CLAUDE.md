@@ -7,6 +7,7 @@ RAG híbrido + grafo de conocimiento extraído con Claude, citas verificables po
 - `pnpm check` — typecheck + lint + prettier + tests. Debe quedar verde antes de dar algo por terminado.
 - `pnpm db:up` + `pnpm dev` — Postgres en 127.0.0.1:7632, app en http://127.0.0.1:7600 (UI + API).
 - `pnpm demo` — ingiere `samples/` y compara modos `hybrid` vs `graph` contra la instancia levantada (gasta tokens de Claude).
+- `pnpm eval [--ingest samples/] [--judge] [--gate graph:0.8]` — dataset `evals/*.jsonl`, informe en `.data/evals/`. Cualquier cambio en recuperación/ranking/prompts se valida con él (gasta tokens).
 - Integración real: `TEST_DATABASE_URL=postgres://graphrag:graphrag-local-only@localhost:7632/graphrag_test pnpm test` (recrea esa BD).
 
 ## Reglas

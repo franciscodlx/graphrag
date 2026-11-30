@@ -1,0 +1,16 @@
+// Dataset de evaluación sobre el corpus de samples/ (Nébula Biotech). Un caso por línea.
+// facts: lista de hechos; cada hecho es una lista de alternativas (basta una).
+// sources: fragmentos de título de los documentos que deberían aparecer entre las citas.
+{"id":"org-lead-aurora","category":"single-hop","question":"¿Quién dirige el Proyecto Aurora?","facts":[["Marta Solís"]],"sources":["Memorándum de organización"]}
+{"id":"inc-false-alarms","category":"single-hop","question":"¿Cuántas falsas alarmas registró el almacén de Monterrey durante el INC-2291?","facts":[["312"]],"sources":["Post-mortem"]}
+{"id":"contract-units","category":"single-hop","question":"¿Cuántas unidades anuales de sensores cubre el contrato con Sensoria Ltda.?","facts":[["4.000","4000","4 000"]],"sources":["Contrato marco"]}
+{"id":"supplier-behind-incident","category":"multi-hop","question":"¿Qué proveedor está detrás del incidente que afectó al cliente piloto del proyecto que dirige la persona que reporta al CTO?","facts":[["Sensoria"],["Altamar"]],"sources":["Post-mortem","Informe trimestral","Memorándum de organización"]}
+{"id":"signer-and-committee","category":"multi-hop","question":"¿Quién firmó el contrato con el proveedor cuyo firmware causó el INC-2291, y qué decidió el comité de riesgos al respecto?","facts":[["Elena Vidal"],["auditoría","auditoria"]],"sources":["Contrato marco","Post-mortem","Acta del comité"]}
+{"id":"signer-boss","category":"multi-hop","question":"¿A quién reporta la persona que firmó el contrato con Sensoria Ltda.?","facts":[["Andrés Pons","dirección de operaciones","director de operaciones"]],"sources":["Contrato marco","Memorándum de organización"]}
+{"id":"sla-breach","category":"multi-hop","question":"¿Cumplió Sensoria Ltda. el plazo contractual para corregir el defecto de firmware del INC-2291? Indica el plazo y el tiempo real.","facts":[["72 horas","72 h"],["96 horas","96 h"]],"sources":["Contrato marco","Post-mortem"]}
+{"id":"alternative-supplier","category":"multi-hop","question":"¿Qué proveedor alternativo de sensores se evalúa para el Proyecto Aurora y en qué ciudad está su planta?","facts":[["Termika"],["Monterrey"]],"sources":["Política de calidad"]}
+{"id":"diversification-owner","category":"multi-hop","question":"¿Quién es responsable del plan de diversificación de proveedores de hardware y a quién reporta esa persona?","facts":[["Tomás Ibarra"],["Lucía Ferrer"]],"sources":["Acta del comité","Memorándum de organización"]}
+{"id":"detection-platform-region","category":"multi-hop","question":"¿Qué plataforma usó quien detectó el INC-2291 y en qué región está alojada?","facts":[["Kepler"],["Ciudad de México"]],"sources":["Post-mortem","Informe trimestral"]}
+{"id":"aurora-risks","category":"thematic","question":"¿Cuáles son los principales riesgos que afronta el Proyecto Aurora?","facts":[["concentración","único proveedor","un solo proveedor"],["regulator","trazabilidad","autoridad sanitaria"]],"sources":["Informe trimestral","Acta del comité"]}
+{"id":"unanswerable-salary","category":"unanswerable","answerable":false,"question":"¿Cuál es el salario anual de Marta Solís?"}
+{"id":"unanswerable-europe","category":"unanswerable","answerable":false,"question":"¿Qué empresa de transporte usa Nébula Biotech para sus envíos en Europa?"}

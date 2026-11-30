@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { BuildCommunities } from '../application/communities/build-communities.js';
 import { ManageDocuments } from '../application/documents/manage-documents.js';
+import { RunEvaluation } from '../application/evaluation/run-evaluation.js';
 import { ExploreGraph } from '../application/graph/explore-graph.js';
 import { ProcessDocument } from '../application/ingestion/process-document.js';
 import { SubmitDocument } from '../application/ingestion/submit-document.js';
@@ -21,6 +22,7 @@ import {
 import { InProcessQueue } from '../infrastructure/jobs/in-process-queue.js';
 import {
   ClaudeAnswerGenerator,
+  ClaudeAnswerJudge,
   ClaudeCommunitySummarizer,
   ClaudeKnowledgeExtractor,
 } from '../infrastructure/llm/claude-adapters.js';
@@ -42,6 +44,8 @@ export interface Container {
   readonly processDocument: ProcessDocument;
   readonly queue: InProcessQueue;
   readonly documents: DocumentRepository;
+  /** Evaluación offline (CLI `pnpm eval`); el juez usa el modelo de respuesta. */
+  readonly evaluation: RunEvaluation;
   /** Re-encola documentos que quedaron a medias en una ejecución anterior. */
   resumeUnfinished(): Promise<number>;
   close(): Promise<void>;
@@ -151,11 +155,22 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
     },
   };
 
+  const evaluation = new RunEvaluation(
+    {
+      answerer: http.answerQuestion,
+      judge: new ClaudeAnswerJudge(claude, { ...answering, effort: 'low' }),
+      clock: systemClock,
+      logger,
+    },
+    { concurrency: 2 },
+  );
+
   return {
     http,
     processDocument,
     queue,
     documents,
+    evaluation,
     async resumeUnfinished() {
       const ids = await documents.listUnfinished();
       for (const id of ids) queue.enqueue(id);

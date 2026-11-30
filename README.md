@@ -53,6 +53,22 @@ pnpm ask "¿Quién firmó el contrato con Sensoria?" --mode graph --hops 2
 pnpm communities                           # detecta comunidades y genera informes
 ```
 
+## Evaluación (híbrido vs grafo)
+
+`evals/nebula.jsonl` tiene 13 preguntas sobre `samples/` (directas, multi-salto, temáticas y sin
+respuesta). Cada caso declara los **hechos** que la respuesta debe contener y los **documentos** que
+deben aparecer entre las citas; los scorers son deterministas y un juez LLM opcional mide la
+**fidelidad** (afirmaciones respaldadas por lo citado).
+
+```bash
+pnpm eval --ingest samples/ --communities          # ingiere si hace falta y compara hybrid vs graph
+pnpm eval --modes hybrid,graph,global --judge      # tres modos + juez (más tokens)
+pnpm eval --gate graph:0.8                          # exit 1 si graph no supera el 80 % (CI)
+```
+
+Escribe `.data/evals/<fecha>/report.md` (resumen, comparación caso a caso, desglose por categoría y
+todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/adr/006-evaluacion.md`.
+
 ## API
 
 | Método | Ruta | Descripción |

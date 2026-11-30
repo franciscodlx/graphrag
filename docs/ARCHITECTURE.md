@@ -69,3 +69,10 @@ Propagación de etiquetas ponderada y determinista sobre el grafo → hasta 40 c
 - Errores tipados de dominio → HTTP en un único punto; nunca se exponen detalles internos.
 - `refusal` y `max_tokens` del modelo se tratan como errores explícitos; fallback del lado del
   servidor activable (`CLAUDE_FALLBACKS`).
+
+## Evaluación (`RunEvaluation`)
+
+Dataset JSONL → por cada modo, cada caso se responde con el mismo `AnswerQuestion` de producción →
+scorers deterministas del dominio (hechos, fuentes, validez de citas, abstención) + juez LLM
+opcional (fidelidad) → resumen por modo y por categoría, comparación caso a caso con la línea base.
+CLI `pnpm eval`; informe Markdown/JSON en `.data/evals/`. Ver ADR-006.
