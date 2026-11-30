@@ -1,0 +1,10 @@
+packages:
+  - .
+
+# Solo binarios nativos conocidos pueden ejecutar scripts de instalación:
+# esbuild (tsx/vitest) y onnxruntime-node/sharp/protobufjs (embeddings locales con transformers.js).
+allowBuilds:
+  esbuild: true
+  onnxruntime-node: true
+  sharp: true
+  protobufjs: true

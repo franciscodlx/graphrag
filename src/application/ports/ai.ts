@@ -1,0 +1,47 @@
+import { type AnswerContext } from '../../domain/answering/context.js';
+import { type Entity, type Relation } from '../../domain/graph/graph.js';
+import { type RawExtraction } from '../../domain/graph/extraction.js';
+
+export type EmbeddingPurpose = 'document' | 'query';
+
+/** Modelo de embeddings. Implementaciones: local (transformers.js), Voyage, hashing (tests/offline). */
+export interface Embedder {
+  readonly dimension: number;
+  readonly modelId: string;
+  embed(texts: readonly string[], purpose: EmbeddingPurpose): Promise<number[][]>;
+}
+
+export interface ExtractionRequest {
+  readonly documentTitle: string;
+  readonly chunkText: string;
+  /** Entidades ya vistas en el mismo documento: el modelo reutiliza sus nombres exactos. */
+  readonly knownEntities: readonly { name: string; type: string }[];
+}
+
+/** Extrae entidades y relaciones (con cita literal) de un fragmento. */
+export interface KnowledgeExtractor {
+  extract(request: ExtractionRequest): Promise<RawExtraction>;
+}
+
+export interface GeneratedAnswer {
+  /** Markdown con marcadores de cita [R1], [C2], [K1]. */
+  readonly answer: string;
+  /** El modelo declara que el contexto no basta para responder. */
+  readonly insufficientContext: boolean;
+}
+
+export interface AnswerGenerator {
+  answer(question: string, context: AnswerContext): Promise<GeneratedAnswer>;
+}
+
+export interface CommunityReport {
+  readonly title: string;
+  readonly summary: string;
+}
+
+export interface CommunitySummarizer {
+  summarize(input: {
+    entities: readonly Entity[];
+    relations: readonly (Relation & { sourceName: string; targetName: string })[];
+  }): Promise<CommunityReport>;
+}

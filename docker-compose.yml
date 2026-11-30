@@ -1,0 +1,46 @@
+# Entorno local: Postgres 17 + pgvector (solo en 127.0.0.1) y, opcionalmente, la app.
+#   pnpm db:up   → solo la base de datos (desarrollo con `pnpm dev`)
+#   pnpm up      → base de datos + app en contenedor
+
+name: graphrag
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      POSTGRES_DB: graphrag
+      POSTGRES_USER: graphrag
+      POSTGRES_PASSWORD: graphrag-local-only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:7632:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U graphrag -d graphrag']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    profiles: ['app']
+    depends_on:
+      postgres: { condition: service_healthy }
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: '7600'
+      STORAGE_DRIVER: postgres
+      DATABASE_URL: postgres://graphrag:graphrag-local-only@postgres:5432/graphrag
+      MODELS_CACHE_DIR: /app/.data/models
+    volumes:
+      - models:/app/.data/models
+    ports:
+      - '127.0.0.1:7600:7600'
+
+volumes:
+  pgdata:
+  models:

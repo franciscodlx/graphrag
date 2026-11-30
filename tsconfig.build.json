@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "//": "Build de producción: solo código ejecutable.",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": ".",
+    "outDir": "dist",
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -1,0 +1,87 @@
+import { z } from 'zod';
+
+const bool = z.enum(['true', 'false', '1', '0']).transform((v) => v === 'true' || v === '1');
+const effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+
+const schema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().positive().default(7600),
+    HOST: z.string().default('127.0.0.1'),
+    LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+    LOG_PRETTY: bool.default(false),
+    PUBLIC_DIR: z.string().default('public'),
+    /** Si se define, las rutas de escritura exigen Bearer token. Obligatorio en producción. */
+    API_TOKEN: z.string().min(16).optional(),
+
+    STORAGE_DRIVER: z.enum(['memory', 'postgres']).default('postgres'),
+    DATABASE_URL: z.string().optional(),
+
+    ANTHROPIC_API_KEY: z.string().optional(),
+    CLAUDE_MODEL: z.string().default('claude-opus-5-5'),
+    /** Modelo para la extracción masiva; por defecto el mismo. Más barato: claude-haiku-5-5. */
+    CLAUDE_EXTRACTION_MODEL: z.string().optional(),
+    CLAUDE_EXTRACTION_EFFORT: effort.default('medium'),
+    CLAUDE_ANSWER_EFFORT: effort.default('medium'),
+    CLAUDE_FALLBACKS: bool.default(true),
+
+    EMBEDDINGS_DRIVER: z.enum(['local', 'voyage', 'hashing']).default('local'),
+    EMBEDDING_MODEL: z.string().optional(),
+    EMBEDDING_DIM: z.coerce.number().int().positive().default(384),
+    VOYAGE_API_KEY: z.string().optional(),
+    MODELS_CACHE_DIR: z.string().default('.data/models'),
+
+    CHUNK_SIZE: z.coerce.number().int().min(200).default(1200),
+    CHUNK_OVERLAP: z.coerce.number().int().min(0).default(150),
+    INGEST_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+    ENTITY_MERGE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.93),
+    DEFAULT_MAX_HOPS: z.coerce.number().int().min(1).max(3).default(2),
+  })
+  .superRefine((env, ctx) => {
+    if (env.STORAGE_DRIVER === 'postgres' && !env.DATABASE_URL) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DATABASE_URL'],
+        message: 'Requerido con STORAGE_DRIVER=postgres',
+      });
+    }
+    if (env.EMBEDDINGS_DRIVER === 'voyage' && !env.VOYAGE_API_KEY) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['VOYAGE_API_KEY'],
+        message: 'Requerido con EMBEDDINGS_DRIVER=voyage',
+      });
+    }
+    if (env.NODE_ENV === 'production') {
+      if (!env.API_TOKEN)
+        ctx.addIssue({ code: 'custom', path: ['API_TOKEN'], message: 'Obligatorio en producción' });
+      if (env.STORAGE_DRIVER === 'memory') {
+        ctx.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'En producción usa postgres' });
+      }
+    }
+  });
+
+export type AppConfig = Readonly<
+  z.infer<typeof schema> & { extractionModel: string; embeddingModel: string }
+>;
+
+const DEFAULT_EMBEDDING_MODEL = {
+  local: 'Xenova/multilingual-e5-small',
+  voyage: 'voyage-3.5',
+  hashing: 'hashing-v1',
+} as const;
+
+/** Configuración validada al arrancar (fail fast). */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`).join('\n');
+    throw new Error(`Configuración inválida:\n${issues}`);
+  }
+  const cfg = parsed.data;
+  return {
+    ...cfg,
+    extractionModel: cfg.CLAUDE_EXTRACTION_MODEL ?? cfg.CLAUDE_MODEL,
+    embeddingModel: cfg.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL[cfg.EMBEDDINGS_DRIVER],
+  };
+}

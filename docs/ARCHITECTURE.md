@@ -1,0 +1,71 @@
+# Arquitectura
+
+## Capas
+
+```
+src/
+  domain/          Reglas puras, sin I/O: fragmentación, normalización, grounding de citas,
+                   detección de comunidades, RRF, ranking de relaciones, contexto y citas.
+  application/     Casos de uso + puertos (interfaces). Orquesta, no conoce Postgres ni Claude.
+    ports/         repositories · ai (Embedder, KnowledgeExtractor, AnswerGenerator, CommunitySummarizer)
+                   jobs (IngestionQueue) · system (Logger, Clock, IdGenerator, ContentHasher)
+  infrastructure/  Adaptadores: Postgres/pgvector, memoria, Claude, embeddings, cola, logging.
+  presentation/    HTTP (Express 5): validación Zod, traducción de errores, serialización.
+  main/            Composition root (container), configuración validada, servidor y CLIs.
+```
+
+La dependencia solo apunta hacia dentro y **ESLint falla si se cruza una frontera**
+(`eslint.config.mjs`). Cada puerto de datos tiene implementación Postgres y en memoria con la misma
+semántica (incluidos los borrados en cascada), lo que permite probar todos los casos de uso sin BD
+y ejecutar exactamente el mismo escenario contra Postgres en el test de integración.
+
+## Ingesta (`ProcessDocument`)
+
+1. **Fragmentación** (`domain/documents/chunker.ts`): corta en el mejor límite (párrafo > línea >
+   frase > palabra) sin bajar de medio tamaño, con solapamiento alineado a palabra. Guarda offsets.
+2. **Embeddings** de cada fragmento (con el título del documento como contexto) → `chunks.embedding`
+   (HNSW coseno). El texto normalizado alimenta un `tsvector` para la búsqueda léxica.
+3. **Extracción** con Claude por fragmento, salida estructurada validada con Zod. Se le pasan las
+   entidades ya vistas en el documento para que reutilice nombres.
+4. **Grounding** (`domain/graph/extraction.ts`): una relación entra solo si su cita aparece
+   literalmente (normalizada) en el fragmento y sus dos extremos son entidades del fragmento.
+   Lo descartado se cuenta en `stats.ungroundedRelations`.
+5. **Resolución de entidades** (`EntityResolver`): clave canónica (incluye alias) y, si no, similitud
+   semántica ≥ umbral dentro del mismo tipo; la variante queda como alias.
+6. **Aristas**: `(source, target, type)` es única; cada fragmento que la respalda añade evidencia y
+   peso. Al borrar un documento, `pruneOrphans` elimina aristas sin evidencia y entidades sin menciones.
+
+Es re-ejecutable: empieza limpiando restos de un intento anterior. El estado durable vive en
+`documents.status`; al arrancar se re-encolan los `pending/processing`.
+
+## Consulta (`AnswerQuestion`)
+
+1. Embedding de la pregunta; búsqueda vectorial y léxica en paralelo, fusionadas con **RRF**.
+2. **Semillas**: entidades más similares a la pregunta ∪ entidades mencionadas en los 3 mejores fragmentos.
+3. **Recorrido** BFS no dirigido de `maxHops` saltos (una consulta por nivel).
+4. **Ranking** de relaciones: cercanía a la semilla + evidencia en fragmentos relevantes + peso.
+5. **Contexto citable** con etiquetas estables `R#` (relaciones con sus citas), `K#` (comunidades),
+   `C#` (pasajes). El contenido va delimitado y marcado como dato (defensa ante prompt injection).
+6. Claude responde citando; `resolveCitations` elimina marcadores inexistentes y devuelve las citas
+   en orden de aparición, cada una con su evidencia y documento.
+
+## Comunidades (`BuildCommunities`)
+
+Propagación de etiquetas ponderada y determinista sobre el grafo → hasta 40 comunidades → informe
+(título + resumen) por comunidad con Claude → embedding del informe. Reemplazo atómico.
+
+## Modelo de datos (Postgres)
+
+`documents` 1─* `chunks` (vector + tsvector) · `entities` (vector, alias) · `entity_mentions`
+(entidad ↔ fragmento) · `relations` (única por source/target/type, peso) · `relation_evidence`
+(relación ↔ fragmento + cita) · `communities` (vector). Todo en cascada desde `documents`.
+
+## Seguridad y operación
+
+- Configuración validada al arrancar (fail fast); en producción exige `API_TOKEN` y Postgres.
+- Escrituras con Bearer token comparado en tiempo constante; Helmet con CSP; límite de 2 MB por cuerpo.
+- La UI nunca usa `innerHTML` con contenido de documentos (todo `textContent`).
+- Logs JSON estructurados (pino) con `x-request-id`, uso de tokens y caché por llamada a Claude.
+- Errores tipados de dominio → HTTP en un único punto; nunca se exponen detalles internos.
+- `refusal` y `max_tokens` del modelo se tratan como errores explícitos; fallback del lado del
+  servidor activable (`CLAUDE_FALLBACKS`).

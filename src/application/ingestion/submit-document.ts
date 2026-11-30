@@ -1,0 +1,75 @@
+import { assertValidDocumentInput, type Document } from '../../domain/documents/document.js';
+import { type IngestionQueue } from '../ports/jobs.js';
+import { type DocumentRepository, type GraphRepository } from '../ports/repositories.js';
+import { type Clock, type ContentHasher, type IdGenerator, type Logger } from '../ports/system.js';
+
+export interface SubmitDocumentInput {
+  readonly title: string;
+  readonly content: string;
+  /** Identificador de origen (ruta, URL…). Reenviar el mismo origen con otro contenido lo reemplaza. */
+  readonly source?: string | null;
+}
+
+export interface SubmitDocumentResult {
+  readonly document: Document;
+  /** Mismo contenido ya ingerido: no se reprocesa (idempotencia por hash). */
+  readonly duplicate: boolean;
+  /** Había una versión anterior del mismo origen y se reemplazó. */
+  readonly replaced: boolean;
+}
+
+/** Registra un documento y lo encola para ingesta. Responde sin esperar al procesamiento. */
+export class SubmitDocument {
+  constructor(
+    private readonly deps: {
+      documents: DocumentRepository;
+      graph: GraphRepository;
+      queue: IngestionQueue;
+      hasher: ContentHasher;
+      ids: IdGenerator;
+      clock: Clock;
+      logger: Logger;
+    },
+  ) {}
+
+  async execute(input: SubmitDocumentInput): Promise<SubmitDocumentResult> {
+    const { documents, queue, hasher, ids, clock, logger } = this.deps;
+    const title = input.title.trim();
+    const content = input.content.replace(/\r\n/g, '\n');
+    const source = input.source?.trim() ?? null;
+    assertValidDocumentInput(title, content);
+
+    const contentHash = hasher.hash(content);
+    const existing = await documents.findByContentHash(contentHash);
+    if (existing) return { document: existing, duplicate: true, replaced: false };
+
+    let replaced = false;
+    if (source) {
+      const previous = await documents.findBySource(source);
+      if (previous) {
+        await documents.delete(previous.id);
+        await this.deps.graph.pruneOrphans();
+        replaced = true;
+        logger.info('Documento reemplazado por nueva versión', { source, previousId: previous.id });
+      }
+    }
+
+    const now = clock.now();
+    const document: Document = {
+      id: ids.next(),
+      title,
+      source,
+      content,
+      contentHash,
+      status: 'pending',
+      error: null,
+      stats: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await documents.insert(document);
+    queue.enqueue(document.id);
+    logger.info('Documento encolado', { documentId: document.id, title, chars: content.length });
+    return { document, duplicate: false, replaced };
+  }
+}

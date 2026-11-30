@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>GraphRAG</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js" defer></script>
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">◈</span>
+        <div>
+          <h1>GraphRAG</h1>
+          <p class="subtitle">RAG híbrido + grafo de conocimiento con citas verificables</p>
+        </div>
+      </div>
+      <dl class="stats" id="stats" aria-live="polite"></dl>
+    </header>
+
+    <main class="layout">
+      <section class="panel" aria-labelledby="docs-title">
+        <h2 id="docs-title">Documentos</h2>
+        <form id="doc-form" class="stack">
+          <label>
+            Título
+            <input name="title" required maxlength="300" placeholder="Contrato con proveedor…" />
+          </label>
+          <label>
+            Contenido
+            <textarea
+              name="content"
+              required
+              minlength="20"
+              rows="7"
+              placeholder="Pega aquí el texto (Markdown o texto plano)"
+            ></textarea>
+          </label>
+          <label class="file">
+            …o carga un fichero .md / .txt
+            <input type="file" name="file" accept=".md,.markdown,.txt,text/plain,text/markdown" multiple />
+          </label>
+          <div class="row">
+            <button type="submit">Ingerir</button>
+            <output id="doc-status" class="muted"></output>
+          </div>
+        </form>
+        <ul id="doc-list" class="doc-list" aria-label="Documentos ingeridos"></ul>
+        <div class="row">
+          <button type="button" id="rebuild" class="secondary">Reconstruir comunidades</button>
+          <output id="rebuild-status" class="muted"></output>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="ask-title">
+        <h2 id="ask-title">Preguntar</h2>
+        <form id="ask-form" class="stack">
+          <label>
+            Pregunta
+            <textarea
+              name="question"
+              required
+              minlength="3"
+              maxlength="2000"
+              rows="3"
+              placeholder="¿Qué proveedor está detrás del incidente que afectó al cliente piloto de Aurora?"
+            ></textarea>
+          </label>
+          <div class="row wrap">
+            <fieldset class="segmented">
+              <legend>Modo</legend>
+              <label><input type="radio" name="mode" value="graph" checked /> Grafo</label>
+              <label><input type="radio" name="mode" value="hybrid" /> Híbrido</label>
+              <label><input type="radio" name="mode" value="global" /> Global</label>
+            </fieldset>
+            <label class="inline">
+              Saltos
+              <select name="maxHops">
+                <option>1</option>
+                <option selected>2</option>
+                <option>3</option>
+              </select>
+            </label>
+            <button type="submit">Responder</button>
+          </div>
+        </form>
+        <div id="examples" class="examples" aria-label="Preguntas de ejemplo"></div>
+        <article id="answer" class="answer" aria-live="polite" hidden></article>
+        <ol id="citations" class="citations" aria-label="Citas"></ol>
+      </section>
+
+      <section class="panel graph-panel" aria-labelledby="graph-title">
+        <div class="row between">
+          <h2 id="graph-title">Grafo</h2>
+          <button type="button" id="graph-all" class="secondary">Ver grafo completo</button>
+        </div>
+        <p id="graph-caption" class="muted">Entidades más conectadas.</p>
+        <div id="graph" class="graph" role="img" aria-label="Visualización del grafo de conocimiento"></div>
+        <p class="muted legend">Pulsa un nodo para ver su vecindario; pulsa una arista para ver sus citas.</p>
+      </section>
+    </main>
+
+    <dialog id="evidence" aria-labelledby="evidence-title">
+      <form method="dialog" class="dialog-head">
+        <h3 id="evidence-title"></h3>
+        <button class="icon" aria-label="Cerrar">✕</button>
+      </form>
+      <p id="evidence-desc" class="muted"></p>
+      <ul id="evidence-list" class="evidence"></ul>
+    </dialog>
+  </body>
+</html>

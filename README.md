@@ -1,0 +1,85 @@
+# GraphRAG
+
+Evolución del RAG híbrido: un **grafo de conocimiento extraído de los documentos** para responder
+preguntas que **cruzan varias fuentes**, con **citas a cada relación**.
+
+```
+documentos ─► fragmentos ─► embeddings (pgvector) + full-text ───────────────┐
+                 │                                                           │  RAG híbrido (RRF)
+                 └─► Claude extrae entidades y relaciones con cita literal   │
+                        └─► grounding: la cita debe existir en el texto      │
+                              └─► resolución de entidades ─► grafo ──────────┤  recorrido N saltos
+                                                                └─► comunidades + informes (global)
+pregunta ─► semillas (entidades similares + mencionadas) ─► subgrafo ─► Claude responde citando [R#]
+```
+
+Cada arista del grafo existe porque una frase concreta de un documento la respalda. La respuesta
+cita esas aristas (`[R3]`) y la API devuelve, por cada cita, la relación, la cita literal y el
+documento de origen. Las citas que el modelo invente se eliminan antes de llegar al usuario.
+
+**Stack:** Node 22 + TypeScript estricto · Express 5 · PostgreSQL 17 + pgvector (HNSW) + full-text ·
+Claude (`claude-opus-5-5`, salidas estructuradas Zod) · embeddings locales multilingües
+(transformers.js, `multilingual-e5-small`) o Voyage · Clean Architecture con fronteras verificadas
+por ESLint · Vitest (unidad, aplicación, HTTP e integración real contra Postgres).
+
+## Arranque rápido
+
+```bash
+pnpm install
+cp .env.example .env          # y pon tu ANTHROPIC_API_KEY
+pnpm db:up                    # Postgres + pgvector en 127.0.0.1:7632
+pnpm dev                      # http://127.0.0.1:7600  (UI + API)
+pnpm demo                     # ingiere samples/, construye comunidades y compara híbrido vs grafo
+```
+
+Sin clave de Anthropic el servidor arranca y responde, pero la ingesta fallará (los documentos
+quedan en `failed` y se pueden reintentar desde la UI o con `POST /api/documents/:id/retry`).
+
+Todo en contenedores: `pnpm up` (Postgres + app; lee `.env`).
+
+## Modos de consulta
+
+| Modo | Qué hace | Cuándo |
+|---|---|---|
+| `hybrid` | Vector + full-text fusionados con RRF. Solo fragmentos. | Línea base: preguntas que un pasaje responde. |
+| `graph` (por defecto) | Semillas → recorrido de 1–3 saltos → relaciones priorizadas + pasajes. | Preguntas multi-salto que cruzan documentos. |
+| `global` | Informes de comunidades + sus relaciones internas. | Preguntas temáticas ("¿principales riesgos?"). Requiere reconstruir comunidades. |
+
+## CLI
+
+```bash
+pnpm ingest samples/                       # ingesta sin servidor (espera a terminar)
+pnpm ask "¿Quién firmó el contrato con Sensoria?" --mode graph --hops 2
+pnpm communities                           # detecta comunidades y genera informes
+```
+
+## API
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| `POST` | `/api/documents` | `{title, content, source?}` → 202 (encolado) · 200 si el contenido ya existía. Mismo `source` con otro contenido ⇒ reemplaza. |
+| `GET` | `/api/documents` · `/api/documents/:id` | Estado (`pending/processing/ready/failed`) y estadísticas de ingesta. |
+| `DELETE` | `/api/documents/:id` | Borra y poda del grafo lo que solo ese documento respaldaba. |
+| `POST` | `/api/documents/:id/retry` | Reintenta una ingesta fallida. |
+| `POST` | `/api/query` | `{question, mode?, maxHops?}` → respuesta, citas (con evidencia) y subgrafo usado. |
+| `GET` | `/api/graph?limit=` · `/api/graph/stats` · `/api/entities/:id/neighborhood` | Exploración del grafo. |
+| `GET/POST` | `/api/communities` · `/api/communities/rebuild` | Comunidades e informes. |
+| `GET` | `/healthz` · `/readyz` | Vida y disponibilidad (comprueba Postgres). |
+
+Con `API_TOKEN` definido, las rutas de escritura exigen `Authorization: Bearer <token>`
+(obligatorio en producción).
+
+## Calidad
+
+```bash
+pnpm check                 # typecheck + lint (incl. fronteras de capas) + prettier + tests
+TEST_DATABASE_URL=postgres://graphrag:graphrag-local-only@localhost:7632/graphrag_test pnpm test:coverage
+```
+
+## Coste
+
+Cada fragmento es una llamada de extracción a Claude; el system prompt se cachea. Para corpus
+grandes usa `CLAUDE_EXTRACTION_MODEL=claude-haiku-5-5` y deja Opus para responder. El corpus de
+`samples/` son ~6 fragmentos.
+
+Más detalle en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y las decisiones en [`docs/adr/`](docs/adr).

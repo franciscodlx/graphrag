@@ -1,0 +1,441 @@
+// Cliente de la API de GraphRAG. Sin framework y sin innerHTML: todo el texto que viene de los
+// documentos se inserta con textContent, así un documento malicioso no puede inyectar HTML.
+
+const $ = (selector) => document.querySelector(selector);
+
+const EXAMPLES = [
+  '¿Qué proveedor está detrás del incidente que afectó al cliente piloto del Proyecto Aurora?',
+  '¿Quién firmó el contrato con el proveedor cuyo firmware causó el INC-2291 y qué decidió el comité?',
+  '¿Qué relación hay entre Diego Ramos y Sensoria Ltda.?',
+  '¿Cuáles son los principales riesgos de Nébula Biotech?',
+];
+
+const TYPE_COLORS = {
+  PERSON: '#e11d48',
+  ORGANIZATION: '#2563eb',
+  TEAM: '#0891b2',
+  PROJECT: '#7c3aed',
+  PRODUCT: '#ea580c',
+  SYSTEM: '#0d9488',
+  EVENT: '#ca8a04',
+  LOCATION: '#16a34a',
+  DOCUMENT: '#64748b',
+};
+
+const state = { info: null, token: null, cy: null, lastQuery: null };
+
+// --- API ------------------------------------------------------------------------------
+
+async function api(path, { method = 'GET', body } = {}) {
+  const headers = { accept: 'application/json' };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (method !== 'GET' && state.token) headers.authorization = `Bearer ${state.token}`;
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && state.info?.writeRequiresToken) {
+    state.token = prompt('Esta instancia exige API_TOKEN para escribir:') ?? null;
+    if (state.token) return api(path, { method, body });
+  }
+  if (!res.ok) throw new Error(data.error_description ?? `Error ${res.status}`);
+  return data;
+}
+
+// --- Helpers DOM ----------------------------------------------------------------------
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') node.className = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child !== null && child !== undefined) node.append(child instanceof Node ? child : String(child));
+  }
+  return node;
+}
+
+const STATUS_LABEL = { pending: 'en cola', processing: 'procesando', ready: 'listo', failed: 'error' };
+
+// --- Estadísticas y documentos ---------------------------------------------------------
+
+async function refreshStats() {
+  const s = await api('/graph/stats');
+  const items = [
+    ['Fragmentos', s.chunks],
+    ['Entidades', s.entities],
+    ['Relaciones', s.relations],
+    ['Citas', s.evidence],
+    ['Comunidades', s.communities],
+  ];
+  $('#stats').replaceChildren(...items.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
+}
+
+let pollTimer = null;
+async function refreshDocuments() {
+  const { documents } = await api('/documents');
+  $('#doc-list').replaceChildren(
+    ...documents.map((d) =>
+      el(
+        'li',
+        {},
+        el('strong', {}, d.title),
+        el('span', { class: `badge ${d.status}` }, STATUS_LABEL[d.status] ?? d.status),
+        el(
+          'span',
+          { class: 'meta' },
+          d.stats
+            ? `${d.stats.chunks} fragmentos · ${d.stats.entities} entidades · ${d.stats.relations} relaciones` +
+                (d.stats.ungroundedRelations
+                  ? ` · ${d.stats.ungroundedRelations} descartadas sin cita`
+                  : '') +
+                ` · ${(d.stats.durationMs / 1000).toFixed(1)} s`
+            : (d.error ?? 'Esperando procesamiento…'),
+        ),
+        d.status === 'failed'
+          ? el('button', { class: 'secondary', type: 'button', onclick: () => retry(d.id) }, 'Reintentar')
+          : null,
+      ),
+    ),
+  );
+  const busy = documents.some((d) => d.status === 'pending' || d.status === 'processing');
+  clearTimeout(pollTimer);
+  if (busy) pollTimer = setTimeout(() => void refreshAll(), 2000);
+  return busy;
+}
+
+async function refreshAll() {
+  const busy = await refreshDocuments();
+  await refreshStats();
+  if (!busy && !state.lastQuery) await showSnapshot();
+}
+
+async function retry(id) {
+  await api(`/documents/${id}/retry`, { method: 'POST' });
+  await refreshAll();
+}
+
+async function submitDocuments(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = $('#doc-status');
+  const button = form.querySelector('button[type=submit]');
+  const files = [...form.file.files];
+  const docs = files.length
+    ? await Promise.all(
+        files.map(async (f) => {
+          const content = await f.text();
+          const heading = /^#\s+(.+)$/m.exec(content)?.[1];
+          return { title: heading ?? f.name.replace(/\.[^.]+$/, ''), content, source: `upload://${f.name}` };
+        }),
+      )
+    : [{ title: form.title.value, content: form.content.value }];
+
+  if (!files.length && !form.reportValidity()) return;
+  button.disabled = true;
+  try {
+    let queued = 0;
+    for (const doc of docs) {
+      const r = await api('/documents', { method: 'POST', body: doc });
+      if (!r.duplicate) queued++;
+    }
+    status.textContent = `${queued} encolado(s), ${docs.length - queued} sin cambios.`;
+    form.reset();
+    await refreshAll();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// --- Preguntas ------------------------------------------------------------------------
+
+async function ask(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type=submit]');
+  const answer = $('#answer');
+  button.disabled = true;
+  answer.hidden = false;
+  answer.replaceChildren(el('p', { class: 'muted' }, 'Recuperando contexto y generando respuesta…'));
+  $('#citations').replaceChildren();
+  try {
+    const result = await api('/query', {
+      method: 'POST',
+      body: {
+        question: form.question.value,
+        mode: form.mode.value,
+        maxHops: Number(form.maxHops.value),
+      },
+    });
+    state.lastQuery = result;
+    renderAnswer(result);
+    renderGraph(result.subgraph, `Subgrafo usado para responder (${result.mode}).`);
+    highlightCited(result);
+  } catch (error) {
+    answer.replaceChildren(el('p', { class: 'note' }, error.message));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/** Markdown mínimo y seguro: párrafos, listas, **negrita** y chips de cita [R1, C2]. */
+function renderMarkdown(text, citationsByLabel) {
+  const blocks = [];
+  let list = null;
+  for (const line of text.split('\n')) {
+    const bullet = /^\s*(?:[-*]|\d+\.)\s+(.*)$/.exec(line);
+    if (bullet) {
+      list ??= el(/^\s*\d/.test(line) ? 'ol' : 'ul');
+      list.append(el('li', {}, inline(bullet[1], citationsByLabel)));
+      continue;
+    }
+    if (list) {
+      blocks.push(list);
+      list = null;
+    }
+    const heading = /^#{1,4}\s+(.*)$/.exec(line);
+    if (heading) blocks.push(el('p', {}, el('strong', {}, heading[1])));
+    else if (line.trim()) blocks.push(el('p', {}, inline(line, citationsByLabel)));
+  }
+  if (list) blocks.push(list);
+  return blocks;
+}
+
+function inline(text, citationsByLabel) {
+  const nodes = [];
+  const pattern = /\*\*(.+?)\*\*|\[((?:[RCK]\d+)(?:\s*,\s*[RCK]\d+)*)\]/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    nodes.push(text.slice(last, match.index));
+    if (match[1]) nodes.push(el('strong', {}, match[1]));
+    else {
+      for (const label of match[2].split(',').map((l) => l.trim())) {
+        const citation = citationsByLabel.get(label);
+        nodes.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'cite',
+              title: citation?.statement ?? citation?.documentTitle ?? citation?.title ?? label,
+              onclick: () => citation && openCitation(citation),
+            },
+            label,
+          ),
+        );
+      }
+    }
+    last = match.index + match[0].length;
+  }
+  nodes.push(text.slice(last));
+  return nodes;
+}
+
+function renderAnswer(result) {
+  const byLabel = new Map(result.citations.map((c) => [c.label, c]));
+  $('#answer').replaceChildren(
+    ...renderMarkdown(result.answer, byLabel),
+    result.note ? el('p', { class: 'note' }, result.note) : null,
+    result.insufficientContext
+      ? el('p', { class: 'note' }, 'El modelo indica que el contexto es insuficiente.')
+      : null,
+    el(
+      'p',
+      { class: 'timing' },
+      `Contexto: ${result.contextSize.relations} relaciones, ${result.contextSize.chunks} fragmentos, ` +
+        `${result.contextSize.communities} comunidades · recuperación ${result.timings.retrievalMs} ms · ` +
+        `generación ${(result.timings.generationMs / 1000).toFixed(1)} s`,
+    ),
+  );
+  $('#citations').replaceChildren(...result.citations.map(citationItem));
+}
+
+function quote(text, source) {
+  return el('blockquote', {}, el('div', {}, `“${text}”`), el('footer', {}, source));
+}
+
+function citationItem(c) {
+  const head = el('span', { class: 'cite' }, c.label);
+  if (c.kind === 'relation') {
+    return el(
+      'li',
+      { id: `cite-${c.label}` },
+      head,
+      ' ',
+      el('span', { class: 'statement' }, c.statement),
+      el('div', { class: 'muted' }, c.description),
+      ...c.evidence.map((e) => quote(e.quote, e.documentTitle)),
+    );
+  }
+  if (c.kind === 'chunk') {
+    return el(
+      'li',
+      { id: `cite-${c.label}` },
+      head,
+      ' Fragmento de ',
+      el('em', {}, c.documentTitle),
+      quote(c.text.slice(0, 400) + (c.text.length > 400 ? '…' : ''), c.documentTitle),
+    );
+  }
+  return el(
+    'li',
+    { id: `cite-${c.label}` },
+    head,
+    ' Comunidad: ',
+    el('strong', {}, c.title),
+    el('div', { class: 'muted' }, c.summary),
+  );
+}
+
+function openCitation(c) {
+  const item = document.getElementById(`cite-${c.label}`);
+  document.querySelectorAll('.citations li.active').forEach((li) => li.classList.remove('active'));
+  item?.classList.add('active');
+  item?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (c.kind === 'relation') {
+    state.cy?.elements().removeClass('focus');
+    state.cy?.getElementById(c.relationId).addClass('focus').connectedNodes().addClass('focus');
+    openEvidence(c.statement, c.description, c.evidence);
+  }
+}
+
+function openEvidence(title, description, evidence) {
+  $('#evidence-title').textContent = title;
+  $('#evidence-desc').textContent = description;
+  $('#evidence-list').replaceChildren(...evidence.map((e) => el('li', {}, quote(e.quote, e.documentTitle))));
+  $('#evidence').showModal();
+}
+
+// --- Grafo ----------------------------------------------------------------------------
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function renderGraph(subgraph, caption) {
+  $('#graph-caption').textContent =
+    `${caption} ${subgraph.nodes.length} nodos · ${subgraph.edges.length} aristas.`;
+  if (!window.cytoscape) return;
+  const elements = [
+    ...subgraph.nodes.map((n) => ({
+      data: { id: n.id, label: n.name, type: n.type, description: n.description },
+    })),
+    ...subgraph.edges.map((e) => ({
+      data: { id: e.id, source: e.source, target: e.target, label: e.type, weight: e.weight, edge: e },
+    })),
+  ];
+  state.cy?.destroy();
+  state.cy = window.cytoscape({
+    container: $('#graph'),
+    elements,
+    wheelSensitivity: 0.3,
+    layout: { name: 'cose', animate: false, nodeRepulsion: 9000, idealEdgeLength: 110, padding: 20 },
+    style: [
+      {
+        selector: 'node',
+        style: {
+          label: 'data(label)',
+          'background-color': (n) => TYPE_COLORS[n.data('type')] ?? '#64748b',
+          color: cssVar('--text'),
+          'font-size': 10,
+          'text-valign': 'bottom',
+          'text-margin-y': 4,
+          width: 22,
+          height: 22,
+        },
+      },
+      {
+        selector: 'edge',
+        style: {
+          label: 'data(label)',
+          'font-size': 7,
+          color: cssVar('--muted'),
+          width: (e) => 1 + Math.min(e.data('weight'), 5),
+          'line-color': cssVar('--border'),
+          'target-arrow-color': cssVar('--border'),
+          'target-arrow-shape': 'triangle',
+          'curve-style': 'bezier',
+          'text-rotation': 'autorotate',
+        },
+      },
+      {
+        selector: '.cited',
+        style: { 'line-color': cssVar('--accent'), 'target-arrow-color': cssVar('--accent') },
+      },
+      {
+        selector: '.focus',
+        style: {
+          'line-color': '#f59e0b',
+          'target-arrow-color': '#f59e0b',
+          'border-width': 3,
+          'border-color': '#f59e0b',
+        },
+      },
+    ],
+  });
+  state.cy.on('tap', 'edge', (evt) => {
+    const e = evt.target.data('edge');
+    const name = (id) => state.cy.getElementById(id).data('label');
+    openEvidence(`${name(e.source)} -[${e.type}]-> ${name(e.target)}`, e.description, e.evidence);
+  });
+  state.cy.on('tap', 'node', async (evt) => {
+    const sub = await api(`/entities/${evt.target.id()}/neighborhood`);
+    state.lastQuery = null;
+    renderGraph(sub, `Vecindario de «${evt.target.data('label')}».`);
+  });
+}
+
+function highlightCited(result) {
+  for (const c of result.citations)
+    if (c.kind === 'relation') state.cy?.getElementById(c.relationId).addClass('cited');
+}
+
+async function showSnapshot() {
+  renderGraph(await api('/graph?limit=150'), 'Entidades más conectadas.');
+}
+
+// --- Arranque -------------------------------------------------------------------------
+
+async function main() {
+  state.info = await api('/info');
+  $('#doc-form').addEventListener('submit', (e) => void submitDocuments(e));
+  $('#ask-form').addEventListener('submit', (e) => void ask(e));
+  $('#graph-all').addEventListener('click', () => {
+    state.lastQuery = null;
+    void showSnapshot();
+  });
+  $('#rebuild').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    const status = $('#rebuild-status');
+    button.disabled = true;
+    status.textContent = 'Detectando y resumiendo comunidades…';
+    try {
+      const r = await api('/communities/rebuild', { method: 'POST' });
+      status.textContent = `${r.communities} comunidades resumidas.`;
+      await refreshStats();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('#evidence').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.close(); // clic en el fondo cierra
+  });
+  $('#examples').replaceChildren(
+    ...EXAMPLES.map((q) =>
+      el('button', { type: 'button', onclick: () => ($('#ask-form').question.value = q) }, q),
+    ),
+  );
+  if (!window.cytoscape) await new Promise((r) => window.addEventListener('load', r, { once: true }));
+  await refreshAll();
+}
+
+void main();
