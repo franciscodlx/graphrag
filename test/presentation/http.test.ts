@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { type AnswerGenerator } from '../../src/application/ports/ai.js';
 import { type HealthCheck } from '../../src/application/ports/system.js';
+import { ProviderError } from '../../src/domain/shared/errors.js';
 import { silentLogger } from '../../src/infrastructure/logging/pino-logger.js';
 import { createApp } from '../../src/presentation/http/app.js';
 import { DOCS } from '../support/corpus.js';
@@ -11,8 +13,8 @@ import { buildHarness } from '../support/harness.js';
 
 const TOKEN = 'test-token-0123456789';
 
-function app(options: { token?: string; healthy?: boolean } = {}) {
-  const h = buildHarness();
+function app(options: { token?: string; healthy?: boolean; generator?: AnswerGenerator } = {}) {
+  const h = buildHarness(options.generator ? { generator: options.generator } : {});
   const publicDir = mkdtempSync(join(tmpdir(), 'graphrag-public-'));
   writeFileSync(join(publicDir, 'index.html'), '<!doctype html><title>GraphRAG</title>');
   const health: HealthCheck = {
@@ -128,5 +130,69 @@ describe('API HTTP', () => {
     const degraded = await request(app({ healthy: false }).server).get('/readyz');
     expect(degraded.status).toBe(503);
     expect(degraded.body.checks).toEqual([{ name: 'db', ok: false }]);
+  });
+
+  describe('streaming SSE', () => {
+    interface SseData {
+      text?: string;
+      answer?: string;
+      citations?: unknown[];
+      subgraph?: { nodes: unknown[] };
+      error?: string;
+    }
+
+    /** Parte el cuerpo SSE en eventos {event, data}; ignora comentarios (heartbeat). */
+    const events = (text: string) =>
+      text
+        .split('\n\n')
+        .filter((block) => block.startsWith('event: '))
+        .map((block) => {
+          const [eventLine = '', dataLine = ''] = block.split('\n');
+          return { event: eventLine.slice(7), data: JSON.parse(dataLine.slice(6)) as SseData };
+        });
+
+    it('emite context → delta* → done con la respuesta validada', async () => {
+      const { h, server } = app();
+      for (const doc of Object.values(DOCS)) await request(server).post('/api/documents').send(doc);
+      await h.queue.drain();
+
+      const res = await request(server)
+        .post('/api/query/stream')
+        .send({ question: '¿Qué proveedor está detrás del incidente INC-2291?' });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toMatch(/text\/event-stream/);
+      const received = events(res.text);
+      expect(received[0]?.event).toBe('context');
+      expect(received[0]?.data.subgraph?.nodes.length).toBeGreaterThan(0);
+      expect(received.at(-1)?.event).toBe('done');
+      const deltas = received.filter((e) => e.event === 'delta');
+      expect(deltas.length).toBeGreaterThan(1);
+      const done = received.at(-1)?.data;
+      expect(deltas.map((d) => d.data.text).join('')).toBe(done?.answer);
+      expect(done?.citations?.length).toBeGreaterThan(0);
+    });
+
+    it('valida el cuerpo antes de abrir el stream', async () => {
+      const { server } = app();
+      const res = await request(server).post('/api/query/stream').send({ question: 'x' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('validation_error');
+    });
+
+    it('un fallo durante la generación llega como evento error', async () => {
+      const generator: AnswerGenerator = {
+        answer: () => Promise.reject(new ProviderError('Anthropic no responde.')),
+      };
+      const { h, server } = app({ generator });
+      await request(server).post('/api/documents').send(DOCS.incident);
+      await h.queue.drain();
+      const res = await request(server).post('/api/query/stream').send({ question: 'INC-2291 firmware' });
+      const received = events(res.text);
+      expect(received.map((e) => e.event)).toEqual(['context', 'error']);
+      expect(received[1]?.data).toMatchObject({
+        error: 'provider_error',
+        error_description: 'Anthropic no responde.',
+      });
+    });
   });
 });

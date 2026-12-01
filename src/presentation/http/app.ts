@@ -18,7 +18,10 @@ import {
   ProviderError,
   ValidationError,
 } from '../../domain/shared/errors.js';
-import { toQueryResponse, toSubgraphResponse } from './serializers.js';
+import { toContextEvent, toQueryResponse, toSubgraphResponse } from './serializers.js';
+
+/** Cada cuánto se envía un comentario SSE para que proxies y navegadores no corten la conexión. */
+const SSE_HEARTBEAT_MS = 15_000;
 
 export interface HttpDependencies {
   readonly submitDocument: SubmitDocument;
@@ -121,6 +124,53 @@ export function createApp(deps: HttpDependencies): Express {
     res.json(toQueryResponse(result));
   });
 
+  /**
+   * Misma consulta en streaming (Server-Sent Events sobre POST): `context` → `delta`* → `done`
+   * (respuesta final con citas validadas) o `error`. Los errores de validación del cuerpo se
+   * responden antes de abrir el stream, como JSON normal. Si el cliente se desconecta se cancela
+   * la generación en Claude.
+   */
+  api.post('/query/stream', async (req, res) => {
+    const body = QueryBody.parse(req.body);
+    const abort = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) abort.abort();
+    });
+    res.status(200).set({
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.flushHeaders();
+    const send = (event: string, data: unknown): void => {
+      if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), SSE_HEARTBEAT_MS);
+    try {
+      const result = await deps.answerQuestion.execute(body, {
+        signal: abort.signal,
+        onEvent: (event) => {
+          if (event.type === 'delta') send('delta', { text: event.text });
+          else send('context', toContextEvent(event));
+        },
+      });
+      send('done', toQueryResponse(result));
+    } catch (error) {
+      if (!abort.signal.aborted) {
+        const { body: payload } = errorResponse(
+          error,
+          deps.logger,
+          res.locals['requestId'] as string | undefined,
+        );
+        send('error', payload);
+      }
+    } finally {
+      clearInterval(heartbeat);
+      res.end();
+    }
+  });
+
   // --- Grafo ------------------------------------------------------------------------
   api.get('/graph', async (req, res) => {
     const limit = z.coerce.number().int().default(150).parse(req.query['limit']);
@@ -188,37 +238,52 @@ function requireToken(token: string | undefined): RequestHandler {
 /** Traducción única de errores a HTTP. Nunca expone detalles internos. */
 function errorHandler(logger: Logger): ErrorRequestHandler {
   return (error: unknown, _req, res, _next) => {
-    const requestId = res.locals['requestId'] as string | undefined;
-    if (error instanceof ZodError) {
-      res.status(400).json({
+    const { status, body } = errorResponse(error, logger, res.locals['requestId'] as string | undefined);
+    res.status(status).json(body);
+  };
+}
+
+/** Error → (estado HTTP, cuerpo). Compartido por el manejador de Express y el streaming SSE. */
+function errorResponse(
+  error: unknown,
+  logger: Logger,
+  requestId: string | undefined,
+): { status: number; body: Record<string, unknown> } {
+  if (error instanceof ZodError) {
+    return {
+      status: 400,
+      body: {
         error: 'validation_error',
         error_description: 'Petición inválida.',
         details: error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
         requestId,
-      });
-      return;
-    }
-    if (isBodyParserError(error)) {
-      res.status(error.status).json({ error: 'invalid_body', error_description: error.message, requestId });
-      return;
-    }
-    if (error instanceof DomainError) {
-      if (error instanceof ProviderError)
-        logger.warn('Fallo de proveedor', { requestId, error: error.message });
-      res.status(statusOf(error)).json({
+      },
+    };
+  }
+  if (isBodyParserError(error)) {
+    return {
+      status: error.status,
+      body: { error: 'invalid_body', error_description: error.message, requestId },
+    };
+  }
+  if (error instanceof DomainError) {
+    if (error instanceof ProviderError)
+      logger.warn('Fallo de proveedor', { requestId, error: error.message });
+    return {
+      status: statusOf(error),
+      body: {
         error: error.code,
         error_description: error.message,
         ...(error instanceof ModelRefusalError ? { category: error.category } : {}),
         requestId,
-      });
-      return;
-    }
-    logger.error('Error no controlado', {
-      requestId,
-      error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
-    });
-    res.status(500).json({ error: 'internal_error', error_description: 'Error interno.', requestId });
-  };
+      },
+    };
+  }
+  logger.error('Error no controlado', {
+    requestId,
+    error: error instanceof Error ? { message: error.message, stack: error.stack } : error,
+  });
+  return { status: 500, body: { error: 'internal_error', error_description: 'Error interno.', requestId } };
 }
 
 function statusOf(error: DomainError): number {

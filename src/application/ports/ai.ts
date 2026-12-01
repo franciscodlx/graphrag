@@ -30,8 +30,16 @@ export interface GeneratedAnswer {
   readonly insufficientContext: boolean;
 }
 
+export interface AnswerOptions {
+  /** Si se indica, la respuesta se genera en streaming y cada trozo de texto nuevo llega aquí. */
+  readonly onDelta?: (text: string) => void;
+  /** Cancela la generación (p. ej. el cliente HTTP se desconectó). */
+  readonly signal?: AbortSignal;
+}
+
 export interface AnswerGenerator {
-  answer(question: string, context: AnswerContext): Promise<GeneratedAnswer>;
+  /** Devuelve siempre la respuesta completa y validada, haya o no streaming. */
+  answer(question: string, context: AnswerContext, options?: AnswerOptions): Promise<GeneratedAnswer>;
 }
 
 export interface CommunityReport {

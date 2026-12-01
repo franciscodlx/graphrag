@@ -1,5 +1,6 @@
 import {
   type AnswerGenerator,
+  type AnswerOptions,
   type CommunitySummarizer,
   type ExtractionRequest,
   type GeneratedAnswer,
@@ -55,14 +56,14 @@ export class EchoAnswerGenerator implements AnswerGenerator {
 
   constructor(private readonly extraMarker?: string) {}
 
-  answer(_question: string, context: AnswerContext): Promise<GeneratedAnswer> {
+  answer(_question: string, context: AnswerContext, options: AnswerOptions = {}): Promise<GeneratedAnswer> {
     this.contexts.push(context);
     const labels = context.items.map((i) => i.label);
     const extra = this.extraMarker ? ` [${this.extraMarker}]` : '';
-    return Promise.resolve({
-      answer: `Respuesta basada en [${labels.join(', ')}]${extra}.`,
-      insufficientContext: false,
-    });
+    const answer = `Respuesta basada en [${labels.join(', ')}]${extra}.`;
+    // En streaming, emite la respuesta palabra a palabra como haría el modelo.
+    if (options.onDelta) for (const piece of answer.split(/(?<= )/)) options.onDelta(piece);
+    return Promise.resolve({ answer, insufficientContext: false });
   }
 }
 

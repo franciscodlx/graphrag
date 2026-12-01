@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   type AnswerGenerator,
+  type AnswerOptions,
   type AnswerJudge,
   type CommunityReport,
   type CommunitySummarizer,
@@ -13,6 +14,7 @@ import { renderContext, type AnswerContext } from '../../domain/answering/contex
 import { type Entity, type Relation } from '../../domain/graph/graph.js';
 import { type RawExtraction } from '../../domain/graph/extraction.js';
 import { type ClaudeSettings, type ClaudeStructuredClient } from './claude-client.js';
+import { JsonStringFieldReader } from './json-string-field-reader.js';
 import { ANSWER_SYSTEM, COMMUNITY_SYSTEM, EXTRACTION_SYSTEM, JUDGE_SYSTEM } from './prompts.js';
 
 const ExtractionSchema = z.object({
@@ -75,19 +77,38 @@ export class ClaudeAnswerGenerator implements AnswerGenerator {
     private readonly settings: ClaudeSettings,
   ) {}
 
-  async answer(question: string, context: AnswerContext): Promise<GeneratedAnswer> {
-    const user = [
-      DATA_NOTICE,
-      `<context>\n${renderContext(context)}\n</context>`,
-      `<question>${question}</question>`,
-    ].join('\n\n');
-    const out = await this.claude.parse({
+  async answer(
+    question: string,
+    context: AnswerContext,
+    options: AnswerOptions = {},
+  ): Promise<GeneratedAnswer> {
+    const request = {
       operation: 'answer',
       settings: this.settings,
       system: ANSWER_SYSTEM,
-      user,
+      user: [
+        DATA_NOTICE,
+        `<context>\n${renderContext(context)}\n</context>`,
+        `<question>${question}</question>`,
+      ].join('\n\n'),
       schema: AnswerSchema,
-    });
+    };
+    const { onDelta } = options;
+    let out;
+    if (onDelta) {
+      // La salida es JSON ({"answer": "...", ...}); al cliente solo le llega el texto de `answer`.
+      const reader = new JsonStringFieldReader('answer');
+      out = await this.claude.stream({
+        ...request,
+        ...(options.signal ? { signal: options.signal } : {}),
+        onText: (delta) => {
+          const text = reader.push(delta);
+          if (text) onDelta(text);
+        },
+      });
+    } else {
+      out = await this.claude.parse(request);
+    }
     return { answer: out.answer, insufficientContext: out.insufficient_context };
   }
 }

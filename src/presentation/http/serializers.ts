@@ -1,4 +1,4 @@
-import { type QueryResult } from '../../application/query/answer-question.js';
+import { type QueryEvent, type QueryResult } from '../../application/query/answer-question.js';
 import { type ContextItem } from '../../domain/answering/context.js';
 import { type Subgraph } from '../../domain/graph/graph.js';
 
@@ -91,5 +91,17 @@ export function toQueryResponse(result: QueryResult): Record<string, unknown> {
     contextSize: result.contextSize,
     timings: result.timings,
     note: result.note,
+  };
+}
+
+/** Evento `context` del streaming: lo necesario para pintar el subgrafo antes de la respuesta. */
+export function toContextEvent(event: Extract<QueryEvent, { type: 'context' }>): Record<string, unknown> {
+  return {
+    mode: event.mode,
+    note: event.note,
+    subgraph: toSubgraphResponse(event.subgraph),
+    seeds: event.seeds,
+    contextSize: event.contextSize,
+    retrievalMs: event.retrievalMs,
   };
 }

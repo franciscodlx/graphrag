@@ -12,7 +12,7 @@ export interface SubmitDocumentInput {
 
 export interface SubmitDocumentResult {
   readonly document: Document;
-  /** Mismo contenido ya ingerido: no se reprocesa (idempotencia por hash). */
+  /** Mismo contenido ya ingerido: no se reprocesa (idempotencia por hash), salvo si había fallado. */
   readonly duplicate: boolean;
   /** Había una versión anterior del mismo origen y se reemplazó. */
   readonly replaced: boolean;
@@ -41,6 +41,18 @@ export class SubmitDocument {
 
     const contentHash = hasher.hash(content);
     const existing = await documents.findByContentHash(contentHash);
+    if (existing?.status === 'failed') {
+      // Reenviar un documento que falló (p. ej. faltaba la clave de Anthropic) lo reintenta.
+      const at = clock.now();
+      await documents.updateStatus(existing.id, 'pending', { error: null, at });
+      queue.enqueue(existing.id);
+      logger.info('Documento fallido reenviado: se reintenta', { documentId: existing.id });
+      return {
+        document: { ...existing, status: 'pending', error: null, updatedAt: at },
+        duplicate: false,
+        replaced: false,
+      };
+    }
     if (existing) return { document: existing, duplicate: true, replaced: false };
 
     let replaced = false;

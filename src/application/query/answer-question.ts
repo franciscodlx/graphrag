@@ -52,6 +52,29 @@ export interface QueryResult {
   readonly note: string | null;
 }
 
+/**
+ * Eventos de una consulta en streaming, en este orden: un `context` (en cuanto termina la
+ * recuperación, para pintar el subgrafo mientras se genera) y cero o más `delta` con texto.
+ * El texto de los `delta` es provisional: el resultado final trae la respuesta con las citas
+ * ya validadas (las inventadas, eliminadas).
+ */
+export type QueryEvent =
+  | {
+      readonly type: 'context';
+      readonly mode: QueryMode;
+      readonly note: string | null;
+      readonly subgraph: Subgraph;
+      readonly seeds: readonly string[];
+      readonly contextSize: QueryResult['contextSize'];
+      readonly retrievalMs: number;
+    }
+  | { readonly type: 'delta'; readonly text: string };
+
+export interface AnswerQuestionOptions {
+  readonly onEvent?: (event: QueryEvent) => void;
+  readonly signal?: AbortSignal;
+}
+
 export interface AnswerQuestionSettings {
   readonly chunkCandidates: number;
   readonly chunksInContext: number;
@@ -78,7 +101,8 @@ export class AnswerQuestion {
     private readonly settings: AnswerQuestionSettings,
   ) {}
 
-  async execute(input: AnswerQuestionInput): Promise<QueryResult> {
+  async execute(input: AnswerQuestionInput, options: AnswerQuestionOptions = {}): Promise<QueryResult> {
+    const { onEvent, signal } = options;
     const question = input.question.trim();
     if (question.length < QUESTION_LIMITS.min || question.length > QUESTION_LIMITS.max) {
       throw new ValidationError(
@@ -126,10 +150,21 @@ export class AnswerQuestion {
       mode === 'hybrid' ? chunks : chunks.slice(0, Math.ceil(this.settings.chunksInContext / 2));
     const context = this.contextFrom(subgraph, passages, communities);
     const retrievalMs = this.deps.clock.now().getTime() - t0;
+    onEvent?.({
+      type: 'context',
+      mode,
+      note,
+      subgraph,
+      seeds: seeds.map((e) => e.id),
+      contextSize: sizeOf(context),
+      retrievalMs,
+    });
 
     if (context.items.length === 0) {
+      const answer = 'No encontré información en los documentos ingeridos para responder a esta pregunta.';
+      onEvent?.({ type: 'delta', text: answer });
       return this.result(question, mode, note, {
-        answer: 'No encontré información en los documentos ingeridos para responder a esta pregunta.',
+        answer,
         insufficientContext: true,
         cited: [],
         invalid: [],
@@ -142,7 +177,16 @@ export class AnswerQuestion {
     }
 
     const t1 = this.deps.clock.now().getTime();
-    const generated = await this.deps.generator.answer(question, context);
+    const generated = await this.deps.generator.answer(question, context, {
+      ...(onEvent
+        ? {
+            onDelta: (text: string) => {
+              onEvent({ type: 'delta', text });
+            },
+          }
+        : {}),
+      ...(signal ? { signal } : {}),
+    });
     const generationMs = this.deps.clock.now().getTime() - t1;
     const resolved = resolveCitations(generated.answer, context);
     if (resolved.invalidMarkers.length) {
@@ -228,13 +272,12 @@ export class AnswerQuestion {
       generationMs: number;
     },
   ): QueryResult {
-    const count = (kind: ContextItem['kind']): number =>
-      r.context.items.filter((i) => i.kind === kind).length;
+    const contextSize = sizeOf(r.context);
     this.deps.logger.info('Pregunta respondida', {
       mode,
       cited: r.cited.length,
-      relations: count('relation'),
-      chunks: count('chunk'),
+      relations: contextSize.relations,
+      chunks: contextSize.chunks,
       retrievalMs: r.retrievalMs,
       generationMs: r.generationMs,
     });
@@ -247,9 +290,14 @@ export class AnswerQuestion {
       invalidCitations: r.invalid,
       subgraph: r.subgraph,
       seeds: r.seeds.map((s) => s.id),
-      contextSize: { relations: count('relation'), chunks: count('chunk'), communities: count('community') },
+      contextSize,
       timings: { retrievalMs: r.retrievalMs, generationMs: r.generationMs },
       note,
     };
   }
+}
+
+function sizeOf(context: AnswerContext): QueryResult['contextSize'] {
+  const count = (kind: ContextItem['kind']): number => context.items.filter((i) => i.kind === kind).length;
+  return { relations: count('relation'), chunks: count('chunk'), communities: count('community') };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InProcessQueue } from '../../src/infrastructure/jobs/in-process-queue.js';
 import { silentLogger } from '../../src/infrastructure/logging/pino-logger.js';
+import { type QueryEvent } from '../../src/application/query/answer-question.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../src/domain/shared/errors.js';
 import { DOCS } from '../support/corpus.js';
 import { EchoAnswerGenerator, FakeExtractor } from '../support/fakes.js';
@@ -104,6 +105,24 @@ describe('ingesta', () => {
     await expect(h.manage.retry(failed!.id)).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it('reenviar el mismo contenido que había fallado lo reintenta', async () => {
+    let fail = true;
+    const extractor = new FakeExtractor(() => {
+      if (fail) throw new Error('sin credenciales');
+      return { entities: [], relations: [] };
+    });
+    const h = buildHarness({ extractor });
+    await ingest(h, [DOCS.org]);
+    expect((await h.manage.list())[0]?.status).toBe('failed');
+
+    fail = false;
+    const again = await h.submit.execute(DOCS.org);
+    expect(again).toMatchObject({ duplicate: false, document: { status: 'pending' } });
+    await h.queue.drain();
+    expect((await h.manage.list()).map((d) => d.status)).toEqual(['ready']);
+    expect((await h.submit.execute(DOCS.org)).duplicate).toBe(true);
+  });
+
   it('al borrar un documento poda lo que solo él respaldaba', async () => {
     const h = buildHarness();
     await ingest(h, ALL);
@@ -204,6 +223,29 @@ describe('preguntas', () => {
     expect(after.mode).toBe('global');
     expect(after.contextSize.communities).toBe(1);
     expect(after.citations.some((c) => c.kind === 'community')).toBe(true);
+  });
+
+  it('en streaming emite el contexto y después el texto, y devuelve la respuesta validada', async () => {
+    const h = buildHarness({ generator: new EchoAnswerGenerator('R999') });
+    await ingest(h, ALL);
+    const events: QueryEvent[] = [];
+    const result = await h.answer.execute({ question: 'sensores TX-40' }, { onEvent: (e) => events.push(e) });
+    expect(events[0]).toMatchObject({ type: 'context', mode: 'graph' });
+    const deltas = events.slice(1);
+    expect(deltas.length).toBeGreaterThan(1);
+    expect(deltas.every((e) => e.type === 'delta')).toBe(true);
+    const streamed = deltas.map((e) => (e.type === 'delta' ? e.text : '')).join('');
+    // El borrador trae la cita inventada; el resultado final ya no.
+    expect(streamed).toContain('R999');
+    expect(result.answer).not.toContain('R999');
+    expect(events[0]?.type === 'context' && events[0].contextSize).toEqual(result.contextSize);
+  });
+
+  it('en streaming sin contexto emite el aviso como texto', async () => {
+    const h = buildHarness();
+    const events: QueryEvent[] = [];
+    await h.answer.execute({ question: '¿Quién es Marta?' }, { onEvent: (e) => events.push(e) });
+    expect(events.map((e) => e.type)).toEqual(['context', 'delta']);
   });
 
   it('elimina citas inventadas por el modelo', async () => {

@@ -78,6 +78,7 @@ todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/ad
 | `DELETE` | `/api/documents/:id` | Borra y poda del grafo lo que solo ese documento respaldaba. |
 | `POST` | `/api/documents/:id/retry` | Reintenta una ingesta fallida. |
 | `POST` | `/api/query` | `{question, mode?, maxHops?}` → respuesta, citas (con evidencia) y subgrafo usado. |
+| `POST` | `/api/query/stream` | Igual, en streaming (SSE): `context` (subgrafo) → `delta`* (texto) → `done` (respuesta final con citas validadas) o `error`. |
 | `GET` | `/api/graph?limit=` · `/api/graph/stats` · `/api/entities/:id/neighborhood` | Exploración del grafo. |
 | `GET/POST` | `/api/communities` · `/api/communities/rebuild` | Comunidades e informes. |
 | `GET` | `/healthz` · `/readyz` | Vida y disponibilidad (comprueba Postgres). |

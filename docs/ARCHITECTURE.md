@@ -49,6 +49,16 @@ Es re-ejecutable: empieza limpiando restos de un intento anterior. El estado dur
 6. Claude responde citando; `resolveCitations` elimina marcadores inexistentes y devuelve las citas
    en orden de aparición, cada una con su evidencia y documento.
 
+### Streaming
+
+`POST /api/query/stream` (Server-Sent Events) emite `context` en cuanto termina la recuperación
+(la UI pinta el subgrafo), `delta` con el texto según lo genera Claude y `done` con la respuesta
+final. Claude sigue devolviendo salida estructurada (JSON validado con Zod); un lector incremental
+(`JsonStringFieldReader`) extrae del JSON parcial solo el texto del campo `answer`. El borrador
+puede contener citas inválidas: `done` trae la versión con las citas ya resueltas, que la UI
+sustituye. Si el cliente se desconecta, un `AbortSignal` cancela la llamada a Claude. Heartbeat
+SSE cada 15 s para proxies.
+
 ## Comunidades (`BuildCommunities`)
 
 Propagación de etiquetas ponderada y determinista sobre el grafo → hasta 40 comunidades → informe

@@ -156,32 +156,106 @@ async function submitDocuments(event) {
 
 // --- Preguntas ------------------------------------------------------------------------
 
+/**
+ * Consulta en streaming: POST + Server-Sent Events leídos con fetch (EventSource solo admite GET).
+ * Llama a `handlers[evento](datos)` por cada evento recibido.
+ */
+async function streamQuery(body, handlers, signal) {
+  const res = await fetch('/api/query/stream', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error_description ?? `Error ${res.status}`);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let boundary;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let event = 'message';
+      let data = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event: ')) event = line.slice(7);
+        else if (line.startsWith('data: ')) data += line.slice(6);
+      }
+      if (data) handlers[event]?.(JSON.parse(data));
+    }
+  }
+}
+
+let inFlight = null;
+
 async function ask(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type=submit]');
   const answer = $('#answer');
+  inFlight?.abort(); // una pregunta nueva cancela la anterior (y su generación en el servidor)
+  const controller = new AbortController();
+  inFlight = controller;
   button.disabled = true;
   answer.hidden = false;
-  answer.replaceChildren(el('p', { class: 'muted' }, 'Recuperando contexto y generando respuesta…'));
+  answer.setAttribute('aria-busy', 'true');
+  answer.replaceChildren(el('p', { class: 'muted' }, 'Recuperando contexto…'));
   $('#citations').replaceChildren();
+  let text = '';
+  let settled = false; // llegó `done` o `error`
   try {
-    const result = await api('/query', {
-      method: 'POST',
-      body: {
-        question: form.question.value,
-        mode: form.mode.value,
-        maxHops: Number(form.maxHops.value),
+    await streamQuery(
+      { question: form.question.value, mode: form.mode.value, maxHops: Number(form.maxHops.value) },
+      {
+        context: (c) => {
+          renderGraph(c.subgraph, `Subgrafo recuperado (${c.mode}).`);
+          answer.replaceChildren(
+            el(
+              'p',
+              { class: 'muted' },
+              `Contexto: ${c.contextSize.relations} relaciones, ${c.contextSize.chunks} fragmentos · generando…`,
+            ),
+          );
+        },
+        delta: ({ text: piece }) => {
+          text += piece;
+          // Borrador: las citas aún no están validadas, se pintan sin enlace hasta `done`.
+          const blocks = renderMarkdown(text, new Map());
+          const caret = el('span', { class: 'caret', 'aria-hidden': 'true' });
+          const last = blocks.at(-1);
+          if (last?.tagName === 'P') last.append(caret);
+          else blocks.push(caret);
+          answer.replaceChildren(...blocks);
+        },
+        done: (result) => {
+          settled = true;
+          state.lastQuery = result;
+          renderAnswer(result);
+          renderGraph(result.subgraph, `Subgrafo usado para responder (${result.mode}).`);
+          highlightCited(result);
+        },
+        error: (e) => {
+          settled = true;
+          answer.replaceChildren(el('p', { class: 'note' }, e.error_description ?? 'Error al responder.'));
+        },
       },
-    });
-    state.lastQuery = result;
-    renderAnswer(result);
-    renderGraph(result.subgraph, `Subgrafo usado para responder (${result.mode}).`);
-    highlightCited(result);
+      controller.signal,
+    );
+    if (!settled) answer.append(el('p', { class: 'note' }, 'La conexión se cortó: respuesta incompleta.'));
   } catch (error) {
-    answer.replaceChildren(el('p', { class: 'note' }, error.message));
+    if (error.name !== 'AbortError') answer.replaceChildren(el('p', { class: 'note' }, error.message));
   } finally {
-    button.disabled = false;
+    if (inFlight === controller) {
+      inFlight = null;
+      button.disabled = false;
+      answer.removeAttribute('aria-busy');
+    }
   }
 }
 

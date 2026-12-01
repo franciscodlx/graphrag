@@ -14,9 +14,18 @@ export interface ClaudeSettings {
   readonly fallbacks: boolean;
 }
 
+interface StructuredRequest<S extends z.ZodType> {
+  readonly operation: string;
+  readonly settings: ClaudeSettings;
+  readonly system: string;
+  readonly user: string;
+  readonly schema: S;
+}
+
 /**
  * Envoltura mínima sobre el SDK oficial para llamadas con salida estructurada:
- *  - valida la respuesta contra un esquema Zod (`messages.parse` + `betaZodOutputFormat`),
+ *  - valida la respuesta contra un esquema Zod (`betaZodOutputFormat`),
+ *  - `parse` espera la respuesta completa; `stream` además entrega el texto según llega,
  *  - trata `refusal` y `max_tokens` como errores tipados,
  *  - registra el uso de tokens (incluida la caché) de cada llamada.
  * Los reintentos ante 429/5xx/red los hace el propio SDK (`maxRetries`).
@@ -27,30 +36,58 @@ export class ClaudeStructuredClient {
     private readonly logger: Logger,
   ) {}
 
-  async parse<S extends z.ZodType>(input: {
-    operation: string;
-    settings: ClaudeSettings;
-    system: string;
-    user: string;
-    schema: S;
-  }): Promise<z.infer<S>> {
-    const { operation, settings } = input;
+  async parse<S extends z.ZodType>(input: StructuredRequest<S>): Promise<z.infer<S>> {
     const started = Date.now();
     let response;
     try {
-      response = await this.client.beta.messages.parse({
-        model: settings.model,
-        max_tokens: settings.maxTokens,
-        ...(settings.fallbacks ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {}),
-        // El system prompt es estable entre llamadas: se cachea y abarata la ingesta masiva.
-        system: [{ type: 'text', text: input.system, cache_control: { type: 'ephemeral' } }],
-        messages: [{ role: 'user', content: input.user }],
-        output_config: { effort: settings.effort, format: betaZodOutputFormat(input.schema) },
-      });
+      response = await this.client.beta.messages.parse(request(input));
     } catch (error) {
-      throw translate(error, operation);
+      throw translate(error, input.operation);
     }
+    return this.finish(input, response, started);
+  }
 
+  /**
+   * Igual que `parse`, pero en streaming: `onText` recibe los trozos crudos del JSON generado
+   * (quien llama decide qué extraer de ellos). Devuelve el objeto validado al terminar.
+   */
+  async stream<S extends z.ZodType>(
+    input: StructuredRequest<S> & { onText: (delta: string) => void; signal?: AbortSignal },
+  ): Promise<z.infer<S>> {
+    const started = Date.now();
+    let response;
+    try {
+      const stream = this.client.beta.messages.stream(
+        request(input),
+        input.signal ? { signal: input.signal } : undefined,
+      );
+      stream.on('text', (delta) => {
+        input.onText(delta);
+      });
+      response = await stream.finalMessage();
+    } catch (error) {
+      throw translate(error, input.operation);
+    }
+    return this.finish(input, response, started);
+  }
+
+  private finish<S extends z.ZodType>(
+    input: StructuredRequest<S>,
+    response: {
+      model: string;
+      stop_reason: string | null;
+      stop_details?: { category?: string | null } | null;
+      usage: {
+        input_tokens: number;
+        output_tokens: number;
+        cache_read_input_tokens?: number | null;
+        cache_creation_input_tokens?: number | null;
+      };
+      parsed_output: z.infer<S> | null;
+    },
+    started: number,
+  ): z.infer<S> {
+    const { operation, settings } = input;
     this.logger.debug('Llamada a Claude', {
       operation,
       model: response.model,
@@ -76,7 +113,30 @@ export class ClaudeStructuredClient {
   }
 }
 
+function request<S extends z.ZodType>(input: StructuredRequest<S>) {
+  const { settings } = input;
+  return {
+    model: settings.model,
+    max_tokens: settings.maxTokens,
+    ...(settings.fallbacks
+      ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }
+      : {}),
+    // El system prompt es estable entre llamadas: se cachea y abarata la ingesta masiva.
+    system: [{ type: 'text' as const, text: input.system, cache_control: { type: 'ephemeral' as const } }],
+    messages: [{ role: 'user' as const, content: input.user }],
+    output_config: { effort: settings.effort, format: betaZodOutputFormat(input.schema) },
+  };
+}
+
 function translate(error: unknown, operation: string): Error {
+  // Cancelación pedida por quien llama: no es un fallo del proveedor.
+  if (error instanceof Anthropic.APIUserAbortError) return error;
+  // Sin credenciales el SDK falla antes de llamar a la API, con un Error genérico.
+  if (error instanceof Error && /resolve authentication method/i.test(error.message)) {
+    return new ProviderError('No hay credenciales de Anthropic: define ANTHROPIC_API_KEY en .env.', {
+      cause: error,
+    });
+  }
   if (error instanceof Anthropic.AuthenticationError) {
     return new ProviderError('Credenciales de Anthropic inválidas o ausentes (ANTHROPIC_API_KEY).', {
       cause: error,

@@ -1,5 +1,6 @@
 /**
- * Pregunta por línea de comandos: `pnpm ask "¿…?" [--mode graph|hybrid|global] [--hops 2]`.
+ * Pregunta por línea de comandos (respuesta en streaming):
+ * `pnpm ask "¿…?" [--mode graph|hybrid|global] [--hops 2]`.
  * `pnpm communities` reconstruye las comunidades (necesario para --mode global).
  */
 import { parseArgs } from 'node:util';
@@ -26,12 +27,24 @@ try {
     console.log(await container.http.buildCommunities.execute());
   } else {
     const question = positionals.join(' ');
-    const result = await container.http.answerQuestion.execute({
-      question,
-      mode: values.mode as QueryMode,
-      ...(values.hops ? { maxHops: Number(values.hops) } : {}),
-    });
-    console.log(`\n${result.answer}\n`);
+    process.stdout.write('\n');
+    // La respuesta se imprime según la genera Claude (streaming).
+    const result = await container.http.answerQuestion.execute(
+      {
+        question,
+        mode: values.mode as QueryMode,
+        ...(values.hops ? { maxHops: Number(values.hops) } : {}),
+      },
+      {
+        onEvent: (event) => {
+          if (event.type === 'delta') process.stdout.write(event.text);
+        },
+      },
+    );
+    process.stdout.write('\n\n');
+    if (result.invalidCitations.length) {
+      console.log(`(citas inexistentes eliminadas de la respuesta: ${result.invalidCitations.join(', ')})\n`);
+    }
     if (result.note) console.log(`(nota: ${result.note})\n`);
     for (const c of result.citations) {
       if (c.kind === 'relation') {
