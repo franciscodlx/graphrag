@@ -6,6 +6,7 @@ import {
   type GraphRepository,
   type GraphStats,
   type NewChunk,
+  type StoredChunkState,
   type NewEntity,
 } from '../../../application/ports/repositories.js';
 import {
@@ -147,6 +148,20 @@ export class PostgresDocumentRepository implements DocumentRepository {
     );
   }
 
+  async replaceContent(
+    id: string,
+    next: { title: string; content: string; contentHash: string; at: Date },
+  ): Promise<boolean> {
+    // Condicional en la misma sentencia: no hay carrera con un worker que acaba de empezar.
+    const { rowCount } = await this.pool.query(
+      `UPDATE documents SET title = $2, content = $3, content_hash = $4, status = 'pending', error = NULL,
+              updated_at = $5
+        WHERE id = $1 AND status <> 'processing'`,
+      [id, next.title, next.content, next.contentHash, next.at],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
   async delete(id: string): Promise<boolean> {
     const { rowCount } = await this.pool.query('DELETE FROM documents WHERE id = $1', [id]);
     return (rowCount ?? 0) > 0;
@@ -183,8 +198,9 @@ export class PostgresChunkRepository implements ChunkRepository {
     await withTransaction(this.pool, async (client) => {
       for (const c of chunks) {
         await client.query(
-          `INSERT INTO chunks (id, document_id, ordinal, content, search_text, start_char, end_char, embedding)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector)`,
+          `INSERT INTO chunks (id, document_id, ordinal, content, search_text, start_char, end_char, embedding,
+                               text_hash, embedding_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector, $9, $10)`,
           [
             c.id,
             c.documentId,
@@ -194,6 +210,8 @@ export class PostgresChunkRepository implements ChunkRepository {
             c.start,
             c.end,
             toVector(c.embedding),
+            c.textHash,
+            c.embeddingHash,
           ],
         );
       }
@@ -202,6 +220,69 @@ export class PostgresChunkRepository implements ChunkRepository {
 
   async deleteByDocument(documentId: string): Promise<void> {
     await this.pool.query('DELETE FROM chunks WHERE document_id = $1', [documentId]);
+  }
+
+  async listStates(documentId: string): Promise<StoredChunkState[]> {
+    const { rows } = await this.pool.query<{
+      id: string;
+      ordinal: number;
+      text_hash: string;
+      embedding_hash: string;
+      extracted_at: Date | null;
+      extraction_version: string | null;
+    }>(
+      `SELECT id, ordinal, text_hash, embedding_hash, extracted_at, extraction_version
+         FROM chunks WHERE document_id = $1 ORDER BY ordinal`,
+      [documentId],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      ordinal: r.ordinal,
+      textHash: r.text_hash,
+      embeddingHash: r.embedding_hash,
+      extractedAt: r.extracted_at,
+      extractionVersion: r.extraction_version,
+    }));
+  }
+
+  async deleteMany(ids: readonly string[]): Promise<void> {
+    if (ids.length) await this.pool.query('DELETE FROM chunks WHERE id = ANY($1::uuid[])', [ids]);
+  }
+
+  async updatePositions(
+    positions: readonly { id: string; ordinal: number; start: number; end: number }[],
+  ): Promise<void> {
+    if (!positions.length) return;
+    await withTransaction(this.pool, async (client) => {
+      // Dos fases: (document_id, ordinal) es único y los ordinales se intercambian entre sí.
+      await client.query('UPDATE chunks SET ordinal = -1 - ordinal WHERE id = ANY($1::uuid[])', [
+        positions.map((p) => p.id),
+      ]);
+      for (const p of positions) {
+        await client.query('UPDATE chunks SET ordinal = $2, start_char = $3, end_char = $4 WHERE id = $1', [
+          p.id,
+          p.ordinal,
+          p.start,
+          p.end,
+        ]);
+      }
+    });
+  }
+
+  async updateEmbedding(id: string, embedding: readonly number[], embeddingHash: string): Promise<void> {
+    await this.pool.query('UPDATE chunks SET embedding = $2::vector, embedding_hash = $3 WHERE id = $1', [
+      id,
+      toVector(embedding),
+      embeddingHash,
+    ]);
+  }
+
+  async markExtracted(id: string, version: string, at: Date): Promise<void> {
+    await this.pool.query('UPDATE chunks SET extracted_at = $3, extraction_version = $2 WHERE id = $1', [
+      id,
+      version,
+      at,
+    ]);
   }
 
   async searchByVector(embedding: readonly number[], limit: number): Promise<ScoredChunk[]> {
@@ -380,6 +461,25 @@ export class PostgresGraphRepository implements GraphRepository {
       );
       return { relations: rel.rowCount ?? 0, entities: ent.rowCount ?? 0 };
     });
+  }
+
+  async clearChunkFacts(chunkIds: readonly string[]): Promise<void> {
+    if (!chunkIds.length) return;
+    await withTransaction(this.pool, async (client) => {
+      await client.query('DELETE FROM entity_mentions WHERE chunk_id = ANY($1::uuid[])', [chunkIds]);
+      await client.query('DELETE FROM relation_evidence WHERE chunk_id = ANY($1::uuid[])', [chunkIds]);
+    });
+  }
+
+  async documentGraphStats(documentId: string): Promise<{ entities: number; relations: number }> {
+    const { rows } = await this.pool.query<{ entities: number; relations: number }>(
+      `SELECT (SELECT count(DISTINCT m.entity_id)::int FROM entity_mentions m JOIN chunks c ON c.id = m.chunk_id
+                WHERE c.document_id = $1) AS entities,
+              (SELECT count(DISTINCT ev.relation_id)::int FROM relation_evidence ev JOIN chunks c ON c.id = ev.chunk_id
+                WHERE c.document_id = $1) AS relations`,
+      [documentId],
+    );
+    return { entities: rows[0]?.entities ?? 0, relations: rows[0]?.relations ?? 0 };
   }
 
   async searchEntitiesByVector(

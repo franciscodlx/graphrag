@@ -1,5 +1,6 @@
 import { chunkText, type ChunkingOptions } from '../../domain/documents/chunker.js';
 import { type IngestionStats } from '../../domain/documents/document.js';
+import { planIncrementalUpdate } from '../../domain/documents/incremental.js';
 import { groundExtraction } from '../../domain/graph/extraction.js';
 import { NotFoundError } from '../../domain/shared/errors.js';
 import { type Embedder, type KnowledgeExtractor } from '../ports/ai.js';
@@ -9,7 +10,7 @@ import {
   type GraphRepository,
   type NewChunk,
 } from '../ports/repositories.js';
-import { type Clock, type IdGenerator, type Logger } from '../ports/system.js';
+import { type Clock, type ContentHasher, type IdGenerator, type Logger } from '../ports/system.js';
 import { batches } from '../shared/concurrency.js';
 import { EntityResolver, entityEmbeddingText } from './entity-resolver.js';
 
@@ -24,10 +25,15 @@ export interface ProcessDocumentSettings {
 }
 
 /**
- * Pipeline de ingesta de un documento:
- *   fragmentar → embeddings → (por fragmento) extracción con LLM → grounding de citas →
- *   resolución de entidades → aristas con evidencia.
- * Es re-ejecutable: limpia lo que hubiera de un intento previo antes de empezar.
+ * Pipeline de ingesta de un documento, incremental (ADR-011):
+ *   fragmentar → comparar con los fragmentos guardados (hash del texto) → conservar los iguales,
+ *   borrar los que desaparecen → embeddings de los nuevos → (solo nuevos o sin extraer) extracción
+ *   con LLM → grounding de citas → resolución de entidades → aristas con evidencia.
+ *
+ * Un documento nuevo es el caso trivial (todo es nuevo). Al reemplazar un documento por otra versión
+ * solo los fragmentos cambiados pasan por Claude; las entidades y relaciones del resto conservan
+ * sus ids. Un reintento tras un fallo retoma donde quedó: cada fragmento se marca como extraído al
+ * terminar, y los marcados no se repiten.
  */
 export class ProcessDocument {
   constructor(
@@ -37,6 +43,7 @@ export class ProcessDocument {
       graph: GraphRepository;
       embedder: Embedder;
       extractor: KnowledgeExtractor;
+      hasher: ContentHasher;
       ids: IdGenerator;
       clock: Clock;
       logger: Logger;
@@ -45,7 +52,7 @@ export class ProcessDocument {
   ) {}
 
   async execute(documentId: string): Promise<IngestionStats> {
-    const { documents, chunks, graph, embedder, extractor, ids, clock } = this.deps;
+    const { documents, chunks, graph, embedder, extractor, hasher, ids, clock } = this.deps;
     const logger = this.deps.logger.child({ documentId });
     const document = await documents.findById(documentId);
     if (!document) throw new NotFoundError(`Documento ${documentId} no encontrado.`);
@@ -54,31 +61,77 @@ export class ProcessDocument {
     await documents.updateStatus(documentId, 'processing', { error: null, at: startedAt });
 
     try {
-      await chunks.deleteByDocument(documentId);
+      const embeddingInput = (text: string): string => `${document.title}\n${text}`;
+      const spans = chunkText(document.content, this.settings.chunking).map((span) => ({
+        ...span,
+        textHash: hasher.hash(span.text),
+        embeddingHash: hasher.hash(embeddingInput(span.text)),
+      }));
+      const plan = planIncrementalUpdate(spans, await chunks.listStates(documentId), extractor.version);
+      const reextract = plan.keep.filter((k) => k.reextract).map((k) => k.id);
+
+      // 1. Quitar lo que ya no está y lo que hay que volver a extraer, y podar el grafo.
+      await chunks.deleteMany(plan.remove);
+      await graph.clearChunkFacts(reextract);
       await graph.pruneOrphans();
 
-      const spans = chunkText(document.content, this.settings.chunking);
-      const stored: NewChunk[] = [];
-      for (const batch of batches(spans, this.settings.embeddingBatchSize)) {
+      // 2. Recolocar los conservados (cambian de posición) y recalcular embeddings si cambió el título.
+      await chunks.updatePositions(
+        plan.keep.map(({ id, ordinal, start, end }) => ({ id, ordinal, start, end })),
+      );
+      const spanAt = new Map(spans.map((s) => [s.ordinal, s]));
+      const reembed = plan.keep.filter((k) => k.reembed);
+      for (const batch of batches(reembed, this.settings.embeddingBatchSize)) {
+        const texts = batch.map((k) => embeddingInput(spanAt.get(k.ordinal)?.text ?? ''));
+        const vectors = await embedder.embed(texts, 'document');
+        for (const [i, k] of batch.entries()) {
+          await chunks.updateEmbedding(k.id, vectors[i] ?? [], spanAt.get(k.ordinal)?.embeddingHash ?? '');
+        }
+      }
+
+      // 3. Fragmentos nuevos: embeddings e inserción.
+      const fresh = plan.insert.flatMap((ordinal) => {
+        const span = spanAt.get(ordinal);
+        return span ? [span] : [];
+      });
+      const inserted: NewChunk[] = [];
+      for (const batch of batches(fresh, this.settings.embeddingBatchSize)) {
         const vectors = await embedder.embed(
-          batch.map((s) => `${document.title}\n${s.text}`),
+          batch.map((s) => embeddingInput(s.text)),
           'document',
         );
         batch.forEach((span, i) =>
-          stored.push({ ...span, id: ids.next(), documentId, embedding: vectors[i] ?? [] }),
+          inserted.push({ ...span, id: ids.next(), documentId, embedding: vectors[i] ?? [] }),
         );
       }
-      await chunks.insertMany(stored);
-      logger.info('Fragmentos indexados', { chunks: stored.length });
+      await chunks.insertMany(inserted);
 
+      const toExtract = [
+        ...inserted.map((c) => ({ id: c.id, ordinal: c.ordinal, text: c.text })),
+        ...plan.keep
+          .filter((k) => k.reextract)
+          .map((k) => ({ id: k.id, ordinal: k.ordinal, text: spanAt.get(k.ordinal)?.text ?? '' })),
+      ].sort((a, b) => a.ordinal - b.ordinal);
+      logger.info('Fragmentos planificados', {
+        chunks: spans.length,
+        reused: spans.length - toExtract.length,
+        toExtract: toExtract.length,
+        removed: plan.remove.length,
+        reembedded: reembed.length,
+      });
+
+      // 4. Extracción solo de lo necesario. El vocabulario de partida son las entidades que ya
+      //    mencionan los fragmentos conservados, para que el modelo reutilice sus nombres.
       const resolver = new EntityResolver({ graph, ids, logger }, this.settings.entityMergeThreshold);
       const known = new Map<string, { name: string; type: string }>();
-      const entityIds = new Set<string>();
-      let relations = 0;
+      const keptIds = plan.keep.filter((k) => !k.reextract).map((k) => k.id);
+      for (const e of keptIds.length ? await graph.entitiesMentionedIn(keptIds) : []) {
+        known.set(e.key, { name: e.name, type: e.type });
+      }
       let ungrounded = 0;
       let fuzzy = 0;
 
-      for (const chunk of stored) {
+      for (const chunk of toExtract) {
         const raw = await extractor.extract({
           documentTitle: document.title,
           chunkText: chunk.text,
@@ -102,7 +155,6 @@ export class ProcessDocument {
         for (const [i, entity] of grounded.entities.entries()) {
           const id = await resolver.resolve(entity, vectors[i] ?? []);
           idByKey.set(entity.key, id);
-          entityIds.add(id);
           known.set(entity.key, { name: entity.name, type: entity.type });
           await graph.addMentions(id, [chunk.id]);
         }
@@ -124,9 +176,10 @@ export class ProcessDocument {
             quote: relation.quote,
             similarity: relation.similarity,
           });
-          relations++;
           if (relation.similarity < 1) fuzzy++;
         }
+        // Marca de progreso: un reintento no vuelve a pagar este fragmento.
+        await chunks.markExtracted(chunk.id, extractor.version, clock.now());
         logger.debug('Fragmento procesado', {
           chunk: chunk.ordinal,
           entities: grounded.entities.length,
@@ -134,12 +187,15 @@ export class ProcessDocument {
         });
       }
 
+      const totals = await graph.documentGraphStats(documentId);
       const stats: IngestionStats = {
-        chunks: stored.length,
-        entities: entityIds.size,
-        relations,
+        chunks: spans.length,
+        entities: totals.entities,
+        relations: totals.relations,
         ungroundedRelations: ungrounded,
         fuzzyGroundedRelations: fuzzy,
+        extractedChunks: toExtract.length,
+        reusedChunks: spans.length - toExtract.length,
         durationMs: clock.now().getTime() - startedAt.getTime(),
       };
       await documents.updateStatus(documentId, 'ready', { stats, error: null, at: clock.now() });

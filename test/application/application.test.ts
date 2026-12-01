@@ -26,7 +26,7 @@ import {
   tripleExtractor,
 } from '../support/fakes.js';
 import { BuildCommunities } from '../../src/application/communities/build-communities.js';
-import { buildHarness, ingest } from '../support/harness.js';
+import { buildHarness, ingest, type Harness } from '../support/harness.js';
 
 const ALL = [DOCS.org, DOCS.contract, DOCS.incident];
 
@@ -518,6 +518,7 @@ describe('reintentos de ingesta', () => {
     const real = tripleExtractor(TRIPLES);
     let calls = 0;
     return {
+      version: real.version,
       extract: (request) => (++calls <= failures ? Promise.reject(error()) : real.extract(request)),
     };
   };
@@ -590,5 +591,130 @@ describe('reintentos de ingesta', () => {
       { status: 'pending', error: 'Intento 1/2 fallido: timeout Se reintentará.' },
       { status: 'failed', error: 'timeout (tras 2 intentos)' },
     ]);
+  });
+});
+
+describe('ingesta incremental (ADR-011)', () => {
+  /** Documento de `n` párrafos; cada uno dice que AlfaN colabora con BetaN. */
+  const paragraphs = (n: number, edit: (i: number) => string | null = () => null) =>
+    Array.from({ length: n }, (_, i) => {
+      const custom = edit(i);
+      if (custom !== null) return custom;
+      return (
+        `Párrafo ${i}. La empresa Alfa${i} colabora con la empresa Beta${i} en el proyecto ${i}. ` +
+        'Texto de relleno. '.repeat(10)
+      );
+    }).join('\n\n');
+
+  /** Extractor por reglas: cada «AlfaN colabora con la empresa BetaN» es una relación con su cita. */
+  const ruleExtractor = (version = 'fake-1') =>
+    new FakeExtractor(({ chunkText }) => {
+      const matches = [...chunkText.matchAll(/(Alfa\d+|Gamma\d+) colabora con la empresa (Beta\d+)/g)];
+      return {
+        entities: matches.flatMap((m) => [
+          { name: m[1] ?? '', type: 'ORGANIZATION', description: '' },
+          { name: m[2] ?? '', type: 'ORGANIZATION', description: '' },
+        ]),
+        relations: matches.map((m) => ({
+          source: m[1] ?? '',
+          target: m[2] ?? '',
+          type: 'COLLABORATES_WITH',
+          description: '',
+          quote: m[0],
+        })),
+      };
+    }, version);
+
+  const entityIdByName = async (h: Harness, name: string) =>
+    (await h.repos.graph.findEntityByKey(name.toLowerCase()))?.id;
+
+  it('al reemplazar un documento solo reextrae los fragmentos cambiados y conserva el resto del grafo', async () => {
+    const extractor = ruleExtractor();
+    const h = buildHarness({ extractor });
+    const source = 'file://colaboraciones.md';
+    const first = await h.submit.execute({ title: 'Colaboraciones', content: paragraphs(12), source });
+    await h.queue.drain();
+    const initialCalls = extractor.requests.length;
+    const v1 = await h.manage.get(first.document.id);
+    expect(v1.stats).toMatchObject({ extractedChunks: initialCalls, reusedChunks: 0, relations: 12 });
+    const alfa0 = await entityIdByName(h, 'Alfa0');
+
+    // Versión 2: el párrafo 6 cambia de socio (Alfa6 → Gamma6).
+    const edited = paragraphs(12, (i) =>
+      i === 6
+        ? 'Párrafo 6. La empresa Gamma6 colabora con la empresa Beta6 en el proyecto 6. ' +
+          'Texto de relleno. '.repeat(10)
+        : null,
+    );
+    const second = await h.submit.execute({ title: 'Colaboraciones', content: edited, source });
+    expect(second).toMatchObject({ replaced: true, document: { id: first.document.id } });
+    await h.queue.drain();
+
+    const reextracted = extractor.requests.length - initialCalls;
+    expect(reextracted).toBeGreaterThan(0);
+    expect(reextracted).toBeLessThanOrEqual(2);
+    const v2 = await h.manage.get(first.document.id);
+    expect(v2.status).toBe('ready');
+    expect(v2.stats).toMatchObject({ extractedChunks: reextracted, relations: 12 });
+    expect(v2.stats?.reusedChunks).toBe((v2.stats?.chunks ?? 0) - reextracted);
+    // Lo que no cambió conserva su id; lo eliminado se poda y lo nuevo aparece.
+    expect(await entityIdByName(h, 'Alfa0')).toBe(alfa0);
+    expect(await entityIdByName(h, 'Alfa6')).toBeUndefined();
+    expect(await entityIdByName(h, 'Gamma6')).toBeDefined();
+    expect((await h.manage.list()).length).toBe(1);
+  });
+
+  it('un reintento tras un fallo retoma donde quedó: no vuelve a pagar los fragmentos ya extraídos', async () => {
+    const base = ruleExtractor();
+    let calls = 0;
+    const extractor: KnowledgeExtractor = {
+      version: base.version,
+      extract: (request) => {
+        calls++;
+        return calls === 3 ? Promise.reject(new ProviderError('529 sobrecargado')) : base.extract(request);
+      },
+    };
+    const h = buildHarness({ extractor });
+    await h.submit.execute({ title: 'Colaboraciones', content: paragraphs(12) });
+    await h.queue.drain();
+    const [doc] = await h.manage.list();
+    expect(doc?.status).toBe('ready');
+    const chunks = doc?.stats?.chunks ?? 0;
+    // Una llamada fallida y cada fragmento extraído exactamente una vez.
+    expect(calls).toBe(chunks + 1);
+    expect(doc?.stats).toMatchObject({ relations: 12, reusedChunks: 2, extractedChunks: chunks - 2 });
+  });
+
+  it('si cambia la versión del extractor (modelo o prompt) se reextrae todo; si no, nada', async () => {
+    const h1 = buildHarness({ extractor: ruleExtractor('fake-1') });
+    const { document } = await h1.submit.execute({ title: 'Colaboraciones', content: paragraphs(6) });
+    await h1.queue.drain();
+
+    const same = ruleExtractor('fake-1');
+    expect(
+      await buildHarness({ repos: h1.repos, extractor: same }).processDocument.execute(document.id),
+    ).toMatchObject({
+      extractedChunks: 0,
+      relations: 6,
+    });
+    expect(same.requests).toHaveLength(0);
+
+    const upgraded = ruleExtractor('fake-2');
+    const stats = await buildHarness({ repos: h1.repos, extractor: upgraded }).processDocument.execute(
+      document.id,
+    );
+    expect(stats).toMatchObject({ reusedChunks: 0, relations: 6 });
+    expect(upgraded.requests).toHaveLength(stats.chunks);
+  });
+
+  it('no acepta una nueva versión mientras la anterior se está procesando', async () => {
+    const h = buildHarness();
+    const source = 'file://org.md';
+    const { document } = await h.submit.execute({ ...DOCS.org, source });
+    await h.queue.drain();
+    await h.repos.documents.updateStatus(document.id, 'processing', { at: new Date() });
+    await expect(
+      h.submit.execute({ ...DOCS.org, content: `${DOCS.org.content}\n\nNuevo párrafo añadido.`, source }),
+    ).rejects.toBeInstanceOf(ConflictError);
   });
 });

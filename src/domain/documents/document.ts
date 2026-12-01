@@ -10,6 +10,9 @@ export interface IngestionStats {
   readonly ungroundedRelations: number;
   /** Relaciones aceptadas con cita aproximada (ADR-007). Ausente en documentos ingeridos antes. */
   readonly fuzzyGroundedRelations?: number;
+  /** Fragmentos que pasaron por el LLM en esta ingesta y los reaprovechados de la versión anterior (ADR-011). */
+  readonly extractedChunks?: number;
+  readonly reusedChunks?: number;
   readonly durationMs: number;
 }
 

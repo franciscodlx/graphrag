@@ -7,6 +7,7 @@ import {
   type GraphStats,
   type NewChunk,
   type NewEntity,
+  type StoredChunkState,
 } from '../../../application/ports/repositories.js';
 import {
   type Document,
@@ -46,6 +47,7 @@ export class MemoryStore {
   readonly relationsById = new Map<string, Relation>();
   readonly evidence: StoredEvidence[] = [];
   readonly mentions = new Map<string, Set<string>>(); // entityId → chunkIds
+  readonly extraction = new Map<string, { at: Date; version: string }>(); // chunkId → extracción
   communities: (Community & { embedding: readonly number[] })[] = [];
 
   readonly documents: DocumentRepository = {
@@ -87,6 +89,20 @@ export class MemoryStore {
       }
       return Promise.resolve();
     },
+    replaceContent: (id, next) => {
+      const doc = this.documentsById.get(id);
+      if (!doc || doc.status === 'processing') return Promise.resolve(false);
+      this.documentsById.set(id, {
+        ...doc,
+        title: next.title,
+        content: next.content,
+        contentHash: next.contentHash,
+        status: 'pending',
+        error: null,
+        updatedAt: next.at,
+      });
+      return Promise.resolve(true);
+    },
     delete: (id) => {
       const existed = this.documentsById.delete(id);
       this.deleteChunksOf(id);
@@ -101,6 +117,40 @@ export class MemoryStore {
     },
     deleteByDocument: (documentId) => {
       this.deleteChunksOf(documentId);
+      return Promise.resolve();
+    },
+    listStates: (documentId) =>
+      Promise.resolve(
+        [...this.chunksById.values()]
+          .filter((c) => c.documentId === documentId)
+          .sort((a, b) => a.ordinal - b.ordinal)
+          .map((c): StoredChunkState => ({
+            id: c.id,
+            ordinal: c.ordinal,
+            textHash: c.textHash,
+            embeddingHash: c.embeddingHash,
+            extractedAt: this.extraction.get(c.id)?.at ?? null,
+            extractionVersion: this.extraction.get(c.id)?.version ?? null,
+          })),
+      ),
+    deleteMany: (ids) => {
+      this.deleteChunks(new Set(ids));
+      return Promise.resolve();
+    },
+    updatePositions: (positions) => {
+      for (const p of positions) {
+        const c = this.chunksById.get(p.id);
+        if (c) this.chunksById.set(p.id, { ...c, ordinal: p.ordinal, start: p.start, end: p.end });
+      }
+      return Promise.resolve();
+    },
+    updateEmbedding: (id, embedding, embeddingHash) => {
+      const c = this.chunksById.get(id);
+      if (c) this.chunksById.set(id, { ...c, embedding, embeddingHash });
+      return Promise.resolve();
+    },
+    markExtracted: (id, version, at) => {
+      if (this.chunksById.has(id)) this.extraction.set(id, { at, version });
       return Promise.resolve();
     },
     searchByVector: (embedding, limit) =>
@@ -189,6 +239,21 @@ export class MemoryStore {
       return Promise.resolve();
     },
     pruneOrphans: () => Promise.resolve(this.prune()),
+    clearChunkFacts: (chunkIds) => {
+      this.clearFacts(new Set(chunkIds));
+      return Promise.resolve();
+    },
+    documentGraphStats: (documentId) => {
+      const chunkIds = new Set(
+        [...this.chunksById.values()].filter((c) => c.documentId === documentId).map((c) => c.id),
+      );
+      const entities = [...this.mentions].filter(([, chunks]) =>
+        [...chunks].some((c) => chunkIds.has(c)),
+      ).length;
+      const relations = new Set(this.evidence.filter((e) => chunkIds.has(e.chunkId)).map((e) => e.relationId))
+        .size;
+      return Promise.resolve({ entities, relations });
+    },
     searchEntitiesByVector: (embedding, limit) =>
       Promise.resolve(
         [...this.entitiesById.values()]
@@ -309,16 +374,24 @@ export class MemoryStore {
   }
 
   private deleteChunksOf(documentId: string): void {
-    const removed = new Set<string>();
-    for (const [id, c] of this.chunksById) {
-      if (c.documentId === documentId) {
-        this.chunksById.delete(id);
-        removed.add(id);
-      }
+    this.deleteChunks(
+      new Set([...this.chunksById.values()].filter((c) => c.documentId === documentId).map((c) => c.id)),
+    );
+  }
+
+  /** Borrado en cascada, como en Postgres: el fragmento, su estado de extracción, menciones y evidencias. */
+  private deleteChunks(ids: ReadonlySet<string>): void {
+    for (const id of ids) {
+      this.chunksById.delete(id);
+      this.extraction.delete(id);
     }
-    const kept = this.evidence.filter((e) => !removed.has(e.chunkId));
+    this.clearFacts(ids);
+  }
+
+  private clearFacts(chunkIds: ReadonlySet<string>): void {
+    const kept = this.evidence.filter((e) => !chunkIds.has(e.chunkId));
     this.evidence.splice(0, this.evidence.length, ...kept);
-    for (const chunks of this.mentions.values()) for (const id of removed) chunks.delete(id);
+    for (const chunks of this.mentions.values()) for (const id of chunkIds) chunks.delete(id);
   }
 
   private prune(): { relations: number; entities: number } {

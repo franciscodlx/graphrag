@@ -106,6 +106,9 @@ async function refreshDocuments() {
                 (d.stats.fuzzyGroundedRelations
                   ? ` · ${d.stats.fuzzyGroundedRelations} con cita aproximada`
                   : '') +
+                (d.stats.reusedChunks
+                  ? ` · ${d.stats.reusedChunks} fragmentos reaprovechados, ${d.stats.extractedChunks ?? 0} extraídos`
+                  : '') +
                 ` · ${(d.stats.durationMs / 1000).toFixed(1)} s`
             : (d.error ?? 'Esperando procesamiento…'),
         ),

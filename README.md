@@ -67,6 +67,21 @@ un servidor local, `IMPORT_ALLOW_PRIVATE_NETWORKS=true` (solo desarrollo).
 `samples/formats/` trae un PDF, un DOCX y una página HTML que amplían el corpus, y
 `evals/formatos.jsonl` tiene preguntas que cruzan esos formatos con los Markdown.
 
+## Ingesta incremental
+
+Reenviar un documento con el mismo origen (`source`: ruta del CLI, URL importada o nombre del
+fichero subido) y contenido distinto **no lo reprocesa entero**. Sus fragmentos se comparan por el
+hash del texto:
+
+- Los iguales se conservan con su id, su embedding, sus entidades y sus relaciones.
+- Los eliminados se borran y se poda del grafo lo que solo ellos respaldaban.
+- Solo los nuevos pasan por Claude. Medido sobre 1.000 documentos de 40 párrafos (~27
+  fragmentos): editar un párrafo reextrae de media 2 fragmentos (p99: 5), no 27.
+
+El mismo mecanismo hace que un reintento tras un fallo retome donde quedó, y que cambiar de modelo
+o de prompt de extracción reextraiga los fragmentos en el siguiente reproceso. Las estadísticas
+del documento muestran fragmentos «extraídos» y «reaprovechados» (ADR-011).
+
 ## Comunidades jerárquicas
 
 `pnpm communities` (o «Reconstruir comunidades» en la UI) detecta comunidades con **Leiden** y las
@@ -115,7 +130,7 @@ todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/ad
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `POST` | `/api/documents` | `{title, content, source?}` → 202 (encolado) · 200 si el contenido ya existía. Mismo `source` con otro contenido ⇒ reemplaza. |
+| `POST` | `/api/documents` | `{title, content, source?}` → 202 (encolado) · 200 si el contenido ya existía. Mismo `source` con otro contenido ⇒ nueva versión del mismo documento, reprocesada de forma incremental (409 si se está procesando). |
 | `POST` | `/api/documents/import?filename=&title=` | Fichero en bruto en el cuerpo (PDF, DOCX, HTML, Markdown, texto; máx. `IMPORT_MAX_MB`). Extrae el texto y lo encola. 415 si el formato no se soporta. |
 | `POST` | `/api/documents/import-url` | `{url, title?}` → descarga (con defensa SSRF), extrae y encola. Reimportar la misma URL reemplaza la versión anterior. |
 | `GET` | `/api/documents` · `/api/documents/:id` | Estado (`pending/processing/ready/failed`) y estadísticas de ingesta. |

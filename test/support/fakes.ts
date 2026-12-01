@@ -16,7 +16,10 @@ import { type RawExtraction } from '../../src/domain/graph/extraction.js';
 export class FakeExtractor implements KnowledgeExtractor {
   readonly requests: ExtractionRequest[] = [];
 
-  constructor(private readonly respond: (request: ExtractionRequest) => RawExtraction) {}
+  constructor(
+    private readonly respond: (request: ExtractionRequest) => RawExtraction,
+    public version = 'fake-1',
+  ) {}
 
   extract(request: ExtractionRequest): Promise<RawExtraction> {
     this.requests.push(request);

@@ -20,6 +20,11 @@ export interface ExtractionRequest {
 
 /** Extrae entidades y relaciones (con cita literal) de un fragmento. */
 export interface KnowledgeExtractor {
+  /**
+   * Identifica modelo + prompt de extracción. Un fragmento extraído con otra versión se vuelve a
+   * extraer al reprocesar su documento (ADR-011).
+   */
+  readonly version: string;
   extract(request: ExtractionRequest): Promise<RawExtraction>;
 }
 

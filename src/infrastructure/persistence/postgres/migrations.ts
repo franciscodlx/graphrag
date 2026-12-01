@@ -131,5 +131,24 @@ export function migrations(embeddingDim: number): readonly Migration[] {
         CREATE INDEX communities_parent_idx ON communities (parent_id);
       `,
     },
+    {
+      // ADR-011: ingesta incremental. Los hashes se rellenan con el mismo SHA-256 (hex, UTF-8) que
+      // usa la app; los fragmentos de documentos `ready` se dan por extraídos (versión desconocida).
+      version: '004_incremental_ingestion',
+      sql: /* sql */ `
+        ALTER TABLE chunks
+          ADD COLUMN text_hash text,
+          ADD COLUMN embedding_hash text,
+          ADD COLUMN extracted_at timestamptz,
+          ADD COLUMN extraction_version text;
+        UPDATE chunks c SET
+          text_hash = encode(sha256(convert_to(c.content, 'UTF8')), 'hex'),
+          embedding_hash = encode(sha256(convert_to(d.title || E'\n' || c.content, 'UTF8')), 'hex'),
+          extracted_at = CASE WHEN d.status = 'ready' THEN d.updated_at END
+          FROM documents d WHERE d.id = c.document_id;
+        ALTER TABLE chunks ALTER COLUMN text_hash SET NOT NULL, ALTER COLUMN embedding_hash SET NOT NULL;
+        CREATE INDEX chunks_document_idx ON chunks (document_id);
+      `,
+    },
   ];
 }

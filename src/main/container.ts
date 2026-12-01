@@ -96,6 +96,7 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
       graph,
       embedder,
       extractor: new ClaudeKnowledgeExtractor(claude, extraction),
+      hasher: sha256Hasher,
       ...deps,
     },
     {
@@ -114,7 +115,7 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
   });
   const queue = await createQueue(config, (job) => worker.handle(job), logger.child({ component: 'queue' }));
 
-  const submitDocument = new SubmitDocument({ documents, graph, queue, hasher: sha256Hasher, ...deps });
+  const submitDocument = new SubmitDocument({ documents, queue, hasher: sha256Hasher, ...deps });
   const importMaxBytes = config.IMPORT_MAX_MB * 1024 * 1024;
   const http: Container['http'] = {
     submitDocument,

@@ -35,6 +35,8 @@ try {
       relaciones: d.stats?.relations ?? '-',
       'sin grounding': d.stats?.ungroundedRelations ?? '-',
       aproximadas: d.stats?.fuzzyGroundedRelations ?? '-',
+      extraídos: d.stats?.extractedChunks ?? '-',
+      reaprovechados: d.stats?.reusedChunks ?? '-',
       error: d.error ?? '',
     })),
   );

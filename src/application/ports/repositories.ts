@@ -27,6 +27,14 @@ export interface DocumentRepository {
     status: DocumentStatus,
     details: { error?: string | null; stats?: IngestionStats | null; at: Date },
   ): Promise<void>;
+  /**
+   * Nueva versión de un documento existente (mismo origen): cambia título y contenido, conserva el
+   * id y lo deja en `pending` (ADR-011). Devuelve false, sin tocar nada, si se está procesando.
+   */
+  replaceContent(
+    id: string,
+    next: { title: string; content: string; contentHash: string; at: Date },
+  ): Promise<boolean>;
   /** Borra el documento y en cascada sus fragmentos, menciones y evidencias. */
   delete(id: string): Promise<boolean>;
 }
@@ -35,11 +43,35 @@ export interface NewChunk extends TextSpan {
   readonly id: string;
   readonly documentId: string;
   readonly embedding: readonly number[];
+  /** Hash del texto: identifica el fragmento entre versiones del documento (ADR-011). */
+  readonly textHash: string;
+  /** Hash de lo que se embebió (título + texto): si cambia el título, se recalcula el embedding. */
+  readonly embeddingHash: string;
+}
+
+/** Estado de un fragmento ya guardado, para decidir qué se reaprovecha en una nueva versión. */
+export interface StoredChunkState {
+  readonly id: string;
+  readonly ordinal: number;
+  readonly textHash: string;
+  readonly embeddingHash: string;
+  /** null ⇒ la extracción no llegó a completarse (intento anterior interrumpido). */
+  readonly extractedAt: Date | null;
+  /** Versión del extractor (modelo + prompt) que lo procesó; null en fragmentos anteriores a ADR-011. */
+  readonly extractionVersion: string | null;
 }
 
 export interface ChunkRepository {
   insertMany(chunks: readonly NewChunk[]): Promise<void>;
   deleteByDocument(documentId: string): Promise<void>;
+  listStates(documentId: string): Promise<StoredChunkState[]>;
+  deleteMany(ids: readonly string[]): Promise<void>;
+  /** Reordena fragmentos conservados (su posición cambia al editar el documento). */
+  updatePositions(
+    positions: readonly { id: string; ordinal: number; start: number; end: number }[],
+  ): Promise<void>;
+  updateEmbedding(id: string, embedding: readonly number[], embeddingHash: string): Promise<void>;
+  markExtracted(id: string, version: string, at: Date): Promise<void>;
   searchByVector(embedding: readonly number[], limit: number): Promise<ScoredChunk[]>;
   /** Búsqueda léxica (full-text) por términos ya normalizados; OR entre términos, ordenada por rango. */
   searchByTerms(terms: readonly string[], limit: number): Promise<ScoredChunk[]>;
@@ -81,6 +113,10 @@ export interface GraphRepository {
   }): Promise<void>;
   /** Recalcula pesos y borra relaciones sin evidencia y entidades sin menciones. */
   pruneOrphans(): Promise<{ relations: number; entities: number }>;
+  /** Quita menciones y evidencias de esos fragmentos (para volver a extraerlos). */
+  clearChunkFacts(chunkIds: readonly string[]): Promise<void>;
+  /** Entidades y relaciones distintas respaldadas por los fragmentos del documento. */
+  documentGraphStats(documentId: string): Promise<{ entities: number; relations: number }>;
 
   searchEntitiesByVector(
     embedding: readonly number[],

@@ -70,7 +70,7 @@ export function buildHarness(
   const base = { ids, clock, logger: silentLogger };
 
   const processDocument = new ProcessDocument(
-    { ...repos, embedder, extractor, ...base },
+    { ...repos, embedder, extractor, hasher: sha256Hasher, ...base },
     {
       chunking: { size: 400, overlap: 40 },
       embeddingBatchSize: 8,

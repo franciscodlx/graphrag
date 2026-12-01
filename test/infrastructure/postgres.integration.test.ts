@@ -16,6 +16,8 @@ import {
 } from '../../src/infrastructure/persistence/postgres/postgres-repositories.js';
 import { DOCS } from '../support/corpus.js';
 import { buildHarness, ingest } from '../support/harness.js';
+import { FakeExtractor } from '../support/fakes.js';
+import { type KnowledgeExtractor } from '../../src/application/ports/ai.js';
 
 const url = process.env['TEST_DATABASE_URL'];
 
@@ -37,8 +39,9 @@ describe.skipIf(!url)('Postgres + pgvector (integración)', () => {
     await pool.end();
   });
 
-  const harness = () =>
+  const harness = (extractor?: KnowledgeExtractor) =>
     buildHarness({
+      ...(extractor ? { extractor } : {}),
       ids: { next: () => randomUUID() },
       repos: {
         documents: new PostgresDocumentRepository(pool),
@@ -81,5 +84,70 @@ describe.skipIf(!url)('Postgres + pgvector (integración)', () => {
     const incident = (await h.manage.list()).find((d) => d.title === DOCS.incident.title);
     expect(await h.manage.delete(incident?.id ?? '')).toEqual({ prunedRelations: 1, prunedEntities: 1 });
     expect(await h.explore.stats()).toMatchObject({ entities: 4, relations: 3, chunks: 2 });
+  });
+
+  it('ingesta incremental: reemplazar reextrae solo lo cambiado y recoloca los fragmentos conservados', async () => {
+    const doc = (prefix: string | null) =>
+      [
+        ...(prefix ? [prefix] : []),
+        ...Array.from(
+          { length: 10 },
+          (_, i) =>
+            `Párrafo ${i}. Delta${i} colabora con la empresa Epsilon${i}. ` +
+            'Relleno de prueba. '.repeat(12),
+        ),
+      ].join('\n\n');
+    const extractor = new FakeExtractor(({ chunkText }) => {
+      const found = [...chunkText.matchAll(/(Delta\d+|Omega) colabora con la empresa (Epsilon\d+)/g)];
+      return {
+        entities: found.flatMap((m) => [
+          { name: m[1] ?? '', type: 'ORGANIZATION', description: '' },
+          { name: m[2] ?? '', type: 'ORGANIZATION', description: '' },
+        ]),
+        relations: found.map((m) => ({
+          source: m[1] ?? '',
+          target: m[2] ?? '',
+          type: 'COLLABORATES_WITH',
+          description: '',
+          quote: m[0],
+        })),
+      };
+    });
+    const h = harness(extractor);
+    const source = 'file://pg-incremental.md';
+    const { document } = await h.submit.execute({ title: 'Incremental', content: doc(null), source });
+    await h.queue.drain();
+    const chunkIds = async () =>
+      (
+        await pool.query<{ id: string; ordinal: number }>(
+          'SELECT id, ordinal FROM chunks WHERE document_id = $1 ORDER BY ordinal',
+          [document.id],
+        )
+      ).rows;
+    const before = await chunkIds();
+    const firstCalls = extractor.requests.length;
+
+    // Un párrafo nuevo al principio desplaza todos los ordinales (prueba la recolocación en dos fases).
+    await h.submit.execute({
+      title: 'Incremental',
+      content: doc('Prólogo. Omega colabora con la empresa Epsilon0 desde el inicio.'),
+      source,
+    });
+    await h.queue.drain();
+    const after = await chunkIds();
+    const extracted = extractor.requests.length - firstCalls;
+    expect(extracted).toBeLessThanOrEqual(2);
+    expect(after.map((c) => c.ordinal)).toEqual(after.map((_, i) => i));
+    const kept = after.filter((c) => before.some((b) => b.id === c.id));
+    expect(kept.length).toBe(after.length - extracted);
+
+    const v2 = await h.manage.get(document.id);
+    expect(v2).toMatchObject({ status: 'ready', stats: { relations: 11, extractedChunks: extracted } });
+    // Los hashes de la app coinciden con el SHA-256 de Postgres (base del relleno de la migración 004).
+    const { rows } = await pool.query<{ mismatches: number }>(
+      `SELECT count(*)::int AS mismatches FROM chunks
+        WHERE text_hash <> encode(sha256(convert_to(content, 'UTF8')), 'hex')`,
+    );
+    expect(rows[0]?.mismatches).toBe(0);
   });
 });
