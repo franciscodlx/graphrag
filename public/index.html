@@ -65,6 +65,13 @@
           <button type="button" id="rebuild" class="secondary">Reconstruir comunidades</button>
           <output id="rebuild-status" class="muted"></output>
         </div>
+        <details id="communities" class="communities">
+          <summary>Jerarquía de comunidades</summary>
+          <p class="muted">
+            Nivel 0: temas amplios; cada nivel subdivide las comunidades grandes del anterior (Leiden).
+          </p>
+          <div id="community-tree"></div>
+        </details>
       </section>
 
       <section class="panel" aria-labelledby="ask-title">
@@ -94,6 +101,15 @@
                 <option>1</option>
                 <option selected>2</option>
                 <option>3</option>
+              </select>
+            </label>
+            <label class="inline" title="Solo en modo global: nivel de la jerarquía de comunidades">
+              Nivel
+              <select name="communityLevel" disabled>
+                <option value="" selected>Todos</option>
+                <option value="0">0 · temas amplios</option>
+                <option value="1">1</option>
+                <option value="2">2 · más concreto</option>
               </select>
             </label>
             <button type="submit">Responder</button>

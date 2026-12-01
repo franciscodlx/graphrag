@@ -5,7 +5,7 @@
 ```
 src/
   domain/          Reglas puras, sin I/O: fragmentación, normalización, grounding de citas,
-                   detección de comunidades, RRF, ranking de relaciones, contexto y citas.
+                   comunidades (Leiden jerárquico), RRF, ranking de relaciones, contexto y citas.
   application/     Casos de uso + puertos (interfaces). Orquesta, no conoce Postgres ni Claude.
     ports/         repositories · ai (Embedder, KnowledgeExtractor, AnswerGenerator, CommunitySummarizer)
                    jobs (IngestionQueue) · system (Logger, Clock, IdGenerator, ContentHasher)
@@ -83,14 +83,18 @@ SSE cada 15 s para proxies.
 
 ## Comunidades (`BuildCommunities`)
 
-Propagación de etiquetas ponderada y determinista sobre el grafo → hasta 40 comunidades → informe
-(título + resumen) por comunidad con Claude → embedding del informe. Reemplazo atómico.
+**Leiden** determinista (`domain/graph/leiden.ts`) sobre el grafo → nivel 0. Las comunidades de
+más de `COMMUNITY_MAX_CLUSTER_SIZE` entidades se vuelven a particionar en su subgrafo (niveles 1, 2…).
+Los informes se generan de abajo arriba: cada padre resume a partir de los informes de sus hijos
+más sus entidades y relaciones principales. Después se calcula el embedding de cada informe y se
+hace un reemplazo atómico. Hay un tope global de informes, que prioriza los niveles altos. La
+búsqueda global puede fijar `communityLevel`; sin él busca en todos los niveles. Ver ADR-010.
 
 ## Modelo de datos (Postgres)
 
 `documents` 1─* `chunks` (vector + tsvector) · `entities` (vector, alias) · `entity_mentions`
 (entidad ↔ fragmento) · `relations` (única por source/target/type, peso) · `relation_evidence`
-(relación ↔ fragmento + cita + similitud) · `communities` (vector). Todo en cascada desde `documents`.
+(relación ↔ fragmento + cita + similitud) · `communities` (vector, `level`, `parent_id`). Todo en cascada desde `documents`.
 
 ## Seguridad y operación
 

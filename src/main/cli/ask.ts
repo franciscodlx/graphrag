@@ -1,7 +1,8 @@
 /**
  * Pregunta por línea de comandos (respuesta en streaming):
- * `pnpm ask "¿…?" [--mode graph|hybrid|global] [--hops 2]`.
- * `pnpm communities` reconstruye las comunidades (necesario para --mode global).
+ * `pnpm ask "¿…?" [--mode graph|hybrid|global] [--hops 2] [--level 0]`.
+ * `pnpm communities` reconstruye la jerarquía de comunidades (necesaria para --mode global);
+ * `--level` elige el nivel (0 = temas amplios); sin él, todos.
  */
 import { parseArgs } from 'node:util';
 import { type QueryMode } from '../../application/query/answer-question.js';
@@ -14,6 +15,7 @@ const { values, positionals } = parseArgs({
   options: {
     mode: { type: 'string', default: 'graph' },
     hops: { type: 'string' },
+    level: { type: 'string' },
     communities: { type: 'boolean', default: false },
   },
 });
@@ -24,7 +26,20 @@ const container = await buildContainer(config, logger);
 
 try {
   if (values.communities) {
-    console.log(await container.http.buildCommunities.execute());
+    const built = await container.http.buildCommunities.execute();
+    console.log(
+      `${built.communities} comunidades resumidas (${built.detected} detectadas) · por nivel: ` +
+        built.levels.map((n, level) => `nivel ${level}: ${n}`).join(', '),
+    );
+    const all = await container.http.exploreGraph.communities();
+    const childrenOf = (parentId: string | null) => all.filter((c) => c.parentId === parentId);
+    const print = (parentId: string | null, indent: string): void => {
+      for (const c of childrenOf(parentId)) {
+        console.log(`${indent}• [N${c.level}] ${c.title} (${c.entityIds.length} entidades)`);
+        print(c.id, `${indent}    `);
+      }
+    };
+    print(null, '');
   } else {
     const question = positionals.join(' ');
     process.stdout.write('\n');
@@ -34,6 +49,7 @@ try {
         question,
         mode: values.mode as QueryMode,
         ...(values.hops ? { maxHops: Number(values.hops) } : {}),
+        ...(values.level ? { communityLevel: Number(values.level) } : {}),
       },
       {
         onEvent: (event) => {
@@ -53,7 +69,7 @@ try {
       } else if (c.kind === 'chunk') {
         console.log(`[${c.label}] fragmento de «${c.chunk.documentTitle}»`);
       } else {
-        console.log(`[${c.label}] comunidad: ${c.community.title}`);
+        console.log(`[${c.label}] comunidad (nivel ${c.community.level}): ${c.community.title}`);
       }
     }
     console.log(

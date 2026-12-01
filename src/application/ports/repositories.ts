@@ -102,9 +102,11 @@ export interface GraphRepository {
 
 export interface CommunityRepository {
   replaceAll(communities: readonly (Community & { embedding: readonly number[] })[]): Promise<void>;
+  /** `level` filtra por nivel de la jerarquía; sin él busca en todos. */
   searchByVector(
     embedding: readonly number[],
     limit: number,
+    options?: { level?: number },
   ): Promise<(Community & { similarity: number })[]>;
   list(): Promise<Community[]>;
 }

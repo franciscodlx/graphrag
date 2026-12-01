@@ -51,6 +51,9 @@ export interface CommunitySummarizer {
   summarize(input: {
     entities: readonly Entity[];
     relations: readonly (Relation & { sourceName: string; targetName: string })[];
+    /** Informes de sus subcomunidades (nivel siguiente), ya resumidos: se resume de abajo arriba. */
+    subCommunities?: readonly CommunityReport[];
+    level?: number;
   }): Promise<CommunityReport>;
 }
 

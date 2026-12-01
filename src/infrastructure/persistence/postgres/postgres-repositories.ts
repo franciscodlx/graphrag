@@ -542,6 +542,8 @@ interface CommunityRow {
   summary: string;
   entity_ids: string[];
   rank: number;
+  level: number;
+  parent_id: string | null;
   similarity?: number;
 }
 
@@ -551,6 +553,8 @@ const toCommunity = (r: CommunityRow): Community => ({
   summary: r.summary,
   entityIds: r.entity_ids,
   rank: r.rank,
+  level: r.level,
+  parentId: r.parent_id,
 });
 
 export class PostgresCommunityRepository implements CommunityRepository {
@@ -559,11 +563,12 @@ export class PostgresCommunityRepository implements CommunityRepository {
   async replaceAll(communities: readonly (Community & { embedding: readonly number[] })[]): Promise<void> {
     await withTransaction(this.pool, async (client) => {
       await client.query('DELETE FROM communities');
-      for (const c of communities) {
+      // Padres antes que hijos (parent_id es clave foránea).
+      for (const c of [...communities].sort((a, b) => a.level - b.level)) {
         await client.query(
-          `INSERT INTO communities (id, title, summary, entity_ids, rank, embedding)
-           VALUES ($1, $2, $3, $4::uuid[], $5, $6::vector)`,
-          [c.id, c.title, c.summary, c.entityIds, c.rank, toVector(c.embedding)],
+          `INSERT INTO communities (id, title, summary, entity_ids, rank, level, parent_id, embedding)
+           VALUES ($1, $2, $3, $4::uuid[], $5, $6, $7, $8::vector)`,
+          [c.id, c.title, c.summary, c.entityIds, c.rank, c.level, c.parentId, toVector(c.embedding)],
         );
       }
     });
@@ -572,18 +577,22 @@ export class PostgresCommunityRepository implements CommunityRepository {
   async searchByVector(
     embedding: readonly number[],
     limit: number,
+    options: { level?: number } = {},
   ): Promise<(Community & { similarity: number })[]> {
     const { rows } = await this.pool.query<CommunityRow>(
-      `SELECT id, title, summary, entity_ids, rank, 1 - (embedding <=> $1::vector) AS similarity
-         FROM communities ORDER BY embedding <=> $1::vector LIMIT $2`,
-      [toVector(embedding), limit],
+      `SELECT id, title, summary, entity_ids, rank, level, parent_id,
+              1 - (embedding <=> $1::vector) AS similarity
+         FROM communities
+        WHERE $3::int IS NULL OR level = $3
+        ORDER BY embedding <=> $1::vector LIMIT $2`,
+      [toVector(embedding), limit, options.level ?? null],
     );
     return rows.map((r) => ({ ...toCommunity(r), similarity: Number(r.similarity) }));
   }
 
   async list(): Promise<Community[]> {
     const { rows } = await this.pool.query<CommunityRow>(
-      'SELECT id, title, summary, entity_ids, rank FROM communities ORDER BY rank DESC',
+      'SELECT id, title, summary, entity_ids, rank, level, parent_id FROM communities ORDER BY level, rank DESC',
     );
     return rows.map(toCommunity);
   }

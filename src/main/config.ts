@@ -57,6 +57,13 @@ const schema = z
     IMPORT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(20_000),
     /** Solo desarrollo: permite importar URLs de localhost y redes privadas (desactiva la defensa SSRF). */
     IMPORT_ALLOW_PRIVATE_NETWORKS: bool.default(false),
+    /** Comunidades jerárquicas con Leiden (ADR-010). γ > 1 ⇒ comunidades más pequeñas. */
+    COMMUNITY_RESOLUTION: z.coerce.number().min(0.1).max(10).default(1),
+    /** Comunidades con más entidades se subdividen en el nivel siguiente. */
+    COMMUNITY_MAX_CLUSTER_SIZE: z.coerce.number().int().min(3).max(1000).default(10),
+    COMMUNITY_MAX_LEVELS: z.coerce.number().int().min(1).max(5).default(3),
+    /** Tope de informes (una llamada al LLM cada uno) sumando todos los niveles. */
+    COMMUNITY_MAX_REPORTS: z.coerce.number().int().min(1).max(500).default(40),
     DEFAULT_MAX_HOPS: z.coerce.number().int().min(1).max(3).default(2),
   })
   .superRefine((env, ctx) => {

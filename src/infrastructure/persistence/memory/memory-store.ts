@@ -246,15 +246,20 @@ export class MemoryStore {
       this.communities = [...communities];
       return Promise.resolve();
     },
-    searchByVector: (embedding, limit) =>
+    searchByVector: (embedding, limit, options = {}) =>
       Promise.resolve(
         this.communities
+          .filter((c) => options.level === undefined || c.level === options.level)
           .map(({ embedding: e, ...c }) => ({ ...c, similarity: cosineSimilarity(embedding, e) }))
           .sort((a, b) => b.similarity - a.similarity)
           .slice(0, limit),
       ),
     list: () =>
-      Promise.resolve(this.communities.map(({ embedding: _e, ...c }) => c).sort((a, b) => b.rank - a.rank)),
+      Promise.resolve(
+        this.communities
+          .map(({ embedding: _e, ...c }) => c)
+          .sort((a, b) => a.level - b.level || b.rank - a.rank),
+      ),
   };
 
   private walk(seedIds: readonly string[], maxHops: number, relationLimit: number): Subgraph {

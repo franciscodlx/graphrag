@@ -127,6 +127,45 @@ async function refreshAll() {
   if (!busy && !state.lastQuery) await showSnapshot();
 }
 
+/** Árbol de comunidades: cada nodo es un <details> con su informe y sus subcomunidades. */
+async function refreshCommunities() {
+  const { communities } = await api('/communities');
+  const childrenOf = (parentId) =>
+    communities.filter((c) => (c.parentId ?? null) === parentId).sort((a, b) => b.rank - a.rank);
+  const render = (parentId) => {
+    const items = childrenOf(parentId).map((c) => {
+      const children = render(c.id);
+      return el(
+        'li',
+        {},
+        el(
+          'details',
+          {},
+          el(
+            'summary',
+            {},
+            el('span', { class: 'level' }, `N${c.level}`),
+            ' ',
+            c.title,
+            ' ',
+            el('span', { class: 'muted' }, `· ${c.entityIds.length} entidades`),
+          ),
+          el('p', {}, c.summary),
+          children,
+        ),
+      );
+    });
+    return items.length ? el('ul', { class: 'tree' }, items) : null;
+  };
+  const counts = communities.reduce((acc, c) => ((acc[c.level] = (acc[c.level] ?? 0) + 1), acc), []);
+  $('#communities summary').textContent = communities.length
+    ? `Jerarquía de comunidades (${[...counts].map((n, level) => `N${level}: ${n ?? 0}`).join(' · ')})`
+    : 'Jerarquía de comunidades';
+  $('#community-tree').replaceChildren(
+    render(null) ?? el('p', { class: 'muted' }, 'Aún no hay comunidades: pulsa «Reconstruir comunidades».'),
+  );
+}
+
 async function retry(id) {
   await api(`/documents/${id}/retry`, { method: 'POST' });
   await refreshAll();
@@ -249,7 +288,14 @@ async function ask(event) {
   let settled = false; // llegó `done` o `error`
   try {
     await streamQuery(
-      { question: form.question.value, mode: form.mode.value, maxHops: Number(form.maxHops.value) },
+      {
+        question: form.question.value,
+        mode: form.mode.value,
+        maxHops: Number(form.maxHops.value),
+        ...(form.mode.value === 'global' && form.communityLevel.value !== ''
+          ? { communityLevel: Number(form.communityLevel.value) }
+          : {}),
+      },
       {
         context: (c) => {
           renderGraph(c.subgraph, `Subgrafo recuperado (${c.mode}).`);
@@ -540,6 +586,14 @@ async function main() {
     state.lastQuery = null;
     void showSnapshot();
   });
+  // El nivel de comunidad solo aplica al modo global.
+  const askForm = $('#ask-form');
+  const syncLevel = () => {
+    askForm.communityLevel.disabled = askForm.mode.value !== 'global';
+  };
+  askForm.addEventListener('change', syncLevel);
+  syncLevel();
+  void refreshCommunities().catch(() => undefined);
   $('#rebuild').addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const status = $('#rebuild-status');
@@ -547,8 +601,9 @@ async function main() {
     status.textContent = 'Detectando y resumiendo comunidades…';
     try {
       const r = await api('/communities/rebuild', { method: 'POST' });
-      status.textContent = `${r.communities} comunidades resumidas.`;
-      await refreshStats();
+      const perLevel = (r.levels ?? []).map((n, level) => `nivel ${level}: ${n}`).join(' · ');
+      status.textContent = `${r.communities} comunidades resumidas${perLevel ? ` (${perLevel})` : ''}.`;
+      await Promise.all([refreshStats(), refreshCommunities()]);
     } catch (error) {
       status.textContent = error.message;
     } finally {

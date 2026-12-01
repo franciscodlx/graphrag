@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { buildAnswerContext, renderContext, resolveCitations } from '../../src/domain/answering/context.js';
 import { chunkText } from '../../src/domain/documents/chunker.js';
 import { assertValidDocumentInput } from '../../src/domain/documents/document.js';
-import { detectCommunities } from '../../src/domain/graph/community-detection.js';
 import { groundExtraction } from '../../src/domain/graph/extraction.js';
 import { type Entity, type RelationWithEvidence } from '../../src/domain/graph/graph.js';
 import {
@@ -183,43 +182,6 @@ describe('grounding de extracciones', () => {
   });
 });
 
-describe('detección de comunidades', () => {
-  it('separa componentes densos y es determinista', () => {
-    const edges = [
-      { source: 'a', target: 'b', weight: 1 },
-      { source: 'b', target: 'c', weight: 1 },
-      { source: 'a', target: 'c', weight: 1 },
-      { source: 'x', target: 'y', weight: 2 },
-      { source: 'y', target: 'z', weight: 2 },
-      { source: 'x', target: 'z', weight: 2 },
-      { source: 'c', target: 'x', weight: 0.1 },
-    ];
-    const nodes = ['z', 'y', 'x', 'c', 'b', 'a', 'solo'];
-    const first = detectCommunities(nodes, edges);
-    const second = detectCommunities([...nodes].reverse(), [...edges].reverse());
-    expect(first).toEqual(second);
-    expect(first.map((c) => [...c.members].sort())).toEqual(
-      expect.arrayContaining([
-        ['a', 'b', 'c'],
-        ['x', 'y', 'z'],
-      ]),
-    );
-    expect(first.flatMap((c) => c.members)).not.toContain('solo');
-  });
-
-  it('ignora aristas a nodos desconocidos y bucles', () => {
-    const result = detectCommunities(
-      ['a', 'b'],
-      [
-        { source: 'a', target: 'a', weight: 5 },
-        { source: 'a', target: 'zz', weight: 5 },
-        { source: 'a', target: 'b', weight: 1 },
-      ],
-    );
-    expect(result).toEqual([{ members: ['a', 'b'], internalEdges: 2 }]);
-  });
-});
-
 const chunk = (id: string): ScoredChunk => ({
   id,
   documentId: 'd',
@@ -328,7 +290,17 @@ describe('contexto y citas', () => {
       },
     ],
     chunks: [chunk('c1')],
-    communities: [{ id: 'k', title: 'Proveedores', summary: 'Resumen', entityIds: ['s', 't'], rank: 3 }],
+    communities: [
+      {
+        id: 'k',
+        title: 'Proveedores',
+        summary: 'Resumen',
+        entityIds: ['s', 't'],
+        rank: 3,
+        level: 0,
+        parentId: null,
+      },
+    ],
   });
 
   it('etiqueta R/K/C y renderiza citas literales con su documento', () => {

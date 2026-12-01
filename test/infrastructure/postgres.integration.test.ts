@@ -71,9 +71,12 @@ describe.skipIf(!url)('Postgres + pgvector (integración)', () => {
       expect.arrayContaining(['INC-2291 CAUSED_BY sensores TX-40', 'Marta Solís LEADS Proyecto Aurora']),
     );
 
-    expect(await h.communities.execute()).toMatchObject({ communities: 1 });
-    const global = await h.answer.execute({ question: 'resumen general', mode: 'global' });
+    expect(await h.communities.execute()).toMatchObject({ communities: 2, levels: [2] });
+    // level y parent_id (migración 003) se guardan y se filtran en la búsqueda por nivel.
+    expect((await h.explore.communities()).every((c) => c.level === 0 && c.parentId === null)).toBe(true);
+    const global = await h.answer.execute({ question: 'resumen general', mode: 'global', communityLevel: 0 });
     expect(global.mode).toBe('global');
+    expect(global.note).toBeNull();
 
     const incident = (await h.manage.list()).find((d) => d.title === DOCS.incident.title);
     expect(await h.manage.delete(incident?.id ?? '')).toEqual({ prunedRelations: 1, prunedEntities: 1 });

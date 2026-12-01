@@ -80,6 +80,7 @@ const QueryBody = z.object({
   question: z.string().min(QUESTION_LIMITS.min).max(QUESTION_LIMITS.max),
   mode: z.enum(['graph', 'hybrid', 'global']).optional(),
   maxHops: z.number().int().min(1).max(QUESTION_LIMITS.maxHops).optional(),
+  communityLevel: z.number().int().min(0).max(QUESTION_LIMITS.maxCommunityLevel).optional(),
 });
 
 const Uuid = z.uuid();

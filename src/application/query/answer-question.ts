@@ -34,6 +34,11 @@ export interface AnswerQuestionInput {
   readonly question: string;
   readonly mode?: QueryMode;
   readonly maxHops?: number;
+  /**
+   * Solo modo `global`: nivel de la jerarquía de comunidades (0 = temas más amplios). Sin él se
+   * busca en todos los niveles y gana el informe más parecido a la pregunta, sea amplio o concreto.
+   */
+  readonly communityLevel?: number;
 }
 
 export interface QueryResult {
@@ -85,7 +90,7 @@ export interface AnswerQuestionSettings {
   readonly communitiesInContext: number;
 }
 
-export const QUESTION_LIMITS = { min: 3, max: 2000, maxHops: 3 } as const;
+export const QUESTION_LIMITS = { min: 3, max: 2000, maxHops: 3, maxCommunityLevel: 5 } as const;
 
 export class AnswerQuestion {
   constructor(
@@ -113,6 +118,13 @@ export class AnswerQuestion {
     if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > QUESTION_LIMITS.maxHops) {
       throw new ValidationError(`maxHops debe estar entre 1 y ${QUESTION_LIMITS.maxHops}.`);
     }
+    const level = input.communityLevel;
+    if (
+      level !== undefined &&
+      (!Number.isInteger(level) || level < 0 || level > QUESTION_LIMITS.maxCommunityLevel)
+    ) {
+      throw new ValidationError(`communityLevel debe estar entre 0 y ${QUESTION_LIMITS.maxCommunityLevel}.`);
+    }
     let mode: QueryMode = input.mode ?? 'graph';
     let note: string | null = null;
 
@@ -126,7 +138,16 @@ export class AnswerQuestion {
     let communities: Community[] = [];
 
     if (mode === 'global') {
-      communities = await this.deps.communities.searchByVector(embedding, this.settings.communitiesInContext);
+      const limit = this.settings.communitiesInContext;
+      communities = await this.deps.communities.searchByVector(
+        embedding,
+        limit,
+        level === undefined ? {} : { level },
+      );
+      if (communities.length === 0 && level !== undefined) {
+        communities = await this.deps.communities.searchByVector(embedding, limit);
+        if (communities.length) note = `No hay comunidades de nivel ${level}; se usaron todos los niveles.`;
+      }
       if (communities.length === 0) {
         mode = 'graph';
         note = 'No hay comunidades construidas; se usó la búsqueda local en el grafo.';

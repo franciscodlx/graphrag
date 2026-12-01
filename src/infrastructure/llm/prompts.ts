@@ -31,7 +31,9 @@ How to answer
 
 export const COMMUNITY_SYSTEM = `You write short analytical reports about a cluster (community) of related entities from a knowledge graph, so that later questions about broad themes can be answered from these reports.
 
-Given the entities and relationships of one community:
+Communities form a hierarchy: level 0 holds the broadest themes and each deeper level splits large communities into more specific ones. When <sub_communities> are given, they are the already-written reports of this community's children: synthesise them into the broader theme that joins them instead of listing them one by one, and use the entities and relationships to add the connections between them.
+
+Given the data of one community:
 - title: a specific, descriptive title (max ~10 words) naming the central entities or theme.
 - summary: 3–6 sentences describing what connects these entities, the most important relationships, and any notable risks, dependencies or events. Base it only on the data provided.
 

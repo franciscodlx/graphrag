@@ -10,14 +10,75 @@ import {
   ValidationError,
 } from '../../src/domain/shared/errors.js';
 import { IngestionWorker, isRetryable } from '../../src/application/ingestion/ingestion-worker.js';
-import { type KnowledgeExtractor } from '../../src/application/ports/ai.js';
-import { type DocumentRepository } from '../../src/application/ports/repositories.js';
+import { type CommunitySummarizer, type KnowledgeExtractor } from '../../src/application/ports/ai.js';
+import { type DocumentRepository, type GraphRepository } from '../../src/application/ports/repositories.js';
+import { type Entity } from '../../src/domain/graph/graph.js';
+import { HashingEmbedder } from '../../src/infrastructure/embeddings/embedders.js';
+import { MemoryStore } from '../../src/infrastructure/persistence/memory/memory-store.js';
 import { backoffDelayMs } from '../../src/application/shared/backoff.js';
 import { DOCS, TRIPLES } from '../support/corpus.js';
-import { EchoAnswerGenerator, FakeExtractor, fixedClock, tripleExtractor } from '../support/fakes.js';
+import {
+  EchoAnswerGenerator,
+  FakeExtractor,
+  fakeSummarizer,
+  fixedClock,
+  sequentialIds,
+  tripleExtractor,
+} from '../support/fakes.js';
+import { BuildCommunities } from '../../src/application/communities/build-communities.js';
 import { buildHarness, ingest } from '../support/harness.js';
 
 const ALL = [DOCS.org, DOCS.contract, DOCS.incident];
+
+const HIERARCHY_SETTINGS = {
+  minSize: 2,
+  maxCommunities: 50,
+  relationsPerCommunity: 50,
+  entitiesPerCommunity: 20,
+  concurrency: 2,
+  resolution: 0.5,
+  maxClusterSize: 10,
+  maxLevels: 3,
+};
+const embedder = new HashingEmbedder(64);
+
+/**
+ * Grafo sintético con dos niveles naturales: 4 grupos débilmente unidos, cada uno de 3 cliques de 5
+ * entidades. El corpus de los demás tests es demasiado pequeño para producir una jerarquía.
+ */
+function syntheticGraph() {
+  const entities: Entity[] = [];
+  const edges: { source: string; target: string; weight: number }[] = [];
+  const id = (g: number, c: number, i: number) => `e-${g}-${c}-${i}`;
+  for (let g = 0; g < 4; g++) {
+    for (let c = 0; c < 3; c++) {
+      for (let i = 0; i < 5; i++) {
+        const entityId = id(g, c, i);
+        entities.push({
+          id: entityId,
+          key: entityId,
+          name: `Entidad ${g}.${c}.${i}`,
+          type: 'THING',
+          description: '',
+          aliases: [],
+        });
+        for (let j = i + 1; j < 5; j++) edges.push({ source: entityId, target: id(g, c, j), weight: 1 });
+      }
+      edges.push({ source: id(g, c, 0), target: id(g, (c + 1) % 3, 1), weight: 1 });
+      edges.push({ source: id(g, c, 2), target: id(g, (c + 1) % 3, 3), weight: 1 });
+    }
+    edges.push({ source: id(g, 0, 4), target: id((g + 1) % 4, 0, 4), weight: 0.2 });
+  }
+  const store = new MemoryStore();
+  const graph = {
+    allEntityIds: () => Promise.resolve(entities.map((e) => e.id)),
+    allEdges: () => Promise.resolve(edges),
+    findEntitiesByIds: (ids: readonly string[]) =>
+      Promise.resolve(entities.filter((e) => ids.includes(e.id))),
+    relationsAmong: () => Promise.resolve({ entities: [], relations: [] }),
+  } as unknown as GraphRepository;
+  return { graph, communities: store.communityRepository, explore: () => store.communityRepository.list() };
+}
 
 describe('ingesta', () => {
   it('construye un grafo con evidencia trazable a cada documento', async () => {
@@ -249,6 +310,81 @@ describe('preguntas', () => {
     );
   });
 
+  it('construye la jerarquía de abajo arriba: cada padre recibe los informes de sus hijos', async () => {
+    const calls: { level: number | undefined; entities: number; subCommunities: number }[] = [];
+    const summarizer: CommunitySummarizer = {
+      summarize: (input) => {
+        calls.push({
+          level: input.level,
+          entities: input.entities.length,
+          subCommunities: input.subCommunities?.length ?? 0,
+        });
+        return fakeSummarizer.summarize(input);
+      },
+    };
+    const { graph, communities, explore } = syntheticGraph();
+    const built = await new BuildCommunities(
+      { graph, communities, summarizer, embedder, ids: sequentialIds('c'), logger: silentLogger },
+      HIERARCHY_SETTINGS,
+    ).execute();
+
+    expect(built.levels.length).toBeGreaterThanOrEqual(2);
+    const stored = await explore();
+    const byId = new Map(stored.map((c) => [c.id, c]));
+    for (const child of stored.filter((c) => c.level > 0)) {
+      const parent = byId.get(child.parentId ?? '');
+      expect(parent?.level).toBe(child.level - 1);
+      for (const id of child.entityIds) expect(parent?.entityIds).toContain(id);
+    }
+    // Primero se resumen los niveles profundos y los padres reciben los informes de sus hijos.
+    const levels = calls.map((c) => c.level ?? 0);
+    expect(levels).toEqual([...levels].sort((a, b) => b - a));
+    expect(calls.some((c) => c.level === 0 && c.subCommunities > 0)).toBe(true);
+  });
+
+  it('con tope de informes prioriza los niveles altos (todo hijo guardado tiene su padre)', async () => {
+    const { graph, communities, explore } = syntheticGraph();
+    const deps = { graph, communities, summarizer: fakeSummarizer, embedder, logger: silentLogger };
+    const all = await new BuildCommunities(
+      { ...deps, ids: sequentialIds('a') },
+      HIERARCHY_SETTINGS,
+    ).execute();
+    const levelZero = all.levels[0] ?? 0;
+    const built = await new BuildCommunities(
+      { ...deps, ids: sequentialIds('c') },
+      { ...HIERARCHY_SETTINGS, maxCommunities: levelZero + 1 },
+    ).execute();
+    expect(built.communities).toBe(levelZero + 1);
+    expect(built.levels).toEqual([levelZero, 1]);
+    const stored = await explore();
+    const ids = new Set(stored.map((c) => c.id));
+    for (const c of stored) if (c.parentId) expect(ids.has(c.parentId)).toBe(true);
+    expect(stored.some((c) => c.level === 0)).toBe(true);
+  });
+
+  it('modo global por nivel: filtra por nivel y, si no hay de ese nivel, usa todos con una nota', async () => {
+    const h = buildHarness();
+    await ingest(h, ALL);
+    await h.communities.execute();
+    const levels = new Set((await h.explore.communities()).map((c) => c.level));
+    expect(levels.has(0)).toBe(true);
+
+    const top = await h.answer.execute({ question: '¿Qué riesgos hay?', mode: 'global', communityLevel: 0 });
+    expect(top.mode).toBe('global');
+    expect(top.note).toBeNull();
+    for (const c of top.citations) if (c.kind === 'community') expect(c.community.level).toBe(0);
+
+    const missing = await h.answer.execute({
+      question: '¿Qué riesgos hay?',
+      mode: 'global',
+      communityLevel: 4,
+    });
+    expect(missing.note).toMatch(/nivel 4/);
+    await expect(
+      h.answer.execute({ question: '¿Qué riesgos hay?', mode: 'global', communityLevel: 9 }),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+
   it('modo global: usa comunidades y, si no hay, degrada a graph con una nota', async () => {
     const h = buildHarness();
     await ingest(h, ALL);
@@ -256,10 +392,11 @@ describe('preguntas', () => {
     expect(before.mode).toBe('graph');
     expect(before.note).toMatch(/comunidades/);
 
-    expect(await h.communities.execute()).toMatchObject({ communities: 1 });
+    const built = await h.communities.execute();
+    expect(built.communities).toBeGreaterThan(0);
     const after = await h.answer.execute({ question: 'riesgos principales', mode: 'global' });
     expect(after.mode).toBe('global');
-    expect(after.contextSize.communities).toBe(1);
+    expect(after.contextSize.communities).toBe(Math.min(built.communities, 2));
     expect(after.citations.some((c) => c.kind === 'community')).toBe(true);
   });
 

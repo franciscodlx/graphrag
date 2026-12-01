@@ -58,6 +58,7 @@ export function buildHarness(
     ids?: { next(): string };
     fetcher?: FakeUrlFetcher;
     maxAttempts?: number;
+    maxClusterSize?: number;
   } = {},
 ) {
   const repos = options.repos ?? memoryRepositories();
@@ -124,7 +125,16 @@ export function buildHarness(
     explore: new ExploreGraph(repos),
     communities: new BuildCommunities(
       { graph: repos.graph, communities: repos.communities, summarizer: fakeSummarizer, embedder, ...base },
-      { minSize: 2, maxCommunities: 10, relationsPerCommunity: 50, concurrency: 2 },
+      {
+        minSize: 2,
+        maxCommunities: 10,
+        relationsPerCommunity: 50,
+        entitiesPerCommunity: 20,
+        concurrency: 2,
+        resolution: 1,
+        maxClusterSize: options.maxClusterSize ?? 10,
+        maxLevels: 3,
+      },
     ),
   };
 }

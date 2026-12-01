@@ -122,13 +122,18 @@ export class ClaudeCommunitySummarizer implements CommunitySummarizer {
   summarize(input: {
     entities: readonly Entity[];
     relations: readonly (Relation & { sourceName: string; targetName: string })[];
+    subCommunities?: readonly CommunityReport[];
+    level?: number;
   }): Promise<CommunityReport> {
     const entities = input.entities.map((e) => `- ${e.name} (${e.type}): ${e.description}`).join('\n');
     const relations = input.relations
       .map((r) => `- ${r.sourceName} -[${r.type}]-> ${r.targetName}: ${r.description}`)
       .join('\n');
+    const subs = (input.subCommunities ?? []).map((c) => `- ${c.title}: ${c.summary}`).join('\n');
     const user = [
       DATA_NOTICE,
+      `<level>${input.level ?? 0}</level>`,
+      ...(subs ? [`<sub_communities>\n${subs}\n</sub_communities>`] : []),
       `<entities>\n${entities}\n</entities>`,
       `<relationships>\n${relations || '(none)'}\n</relationships>`,
     ].join('\n\n');

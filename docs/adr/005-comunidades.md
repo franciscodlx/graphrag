@@ -1,6 +1,6 @@
 # ADR-005 — Comunidades por propagación de etiquetas determinista
 
-**Estado:** aceptado
+**Estado:** reemplazado por ADR-010 (Leiden jerárquico)
 
 ## Contexto
 La búsqueda global de GraphRAG resume "temas" del corpus agrupando entidades. La referencia

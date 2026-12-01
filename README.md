@@ -67,13 +67,22 @@ un servidor local, `IMPORT_ALLOW_PRIVATE_NETWORKS=true` (solo desarrollo).
 `samples/formats/` trae un PDF, un DOCX y una página HTML que amplían el corpus, y
 `evals/formatos.jsonl` tiene preguntas que cruzan esos formatos con los Markdown.
 
+## Comunidades jerárquicas
+
+`pnpm communities` (o «Reconstruir comunidades» en la UI) detecta comunidades con **Leiden** y las
+organiza en niveles. El nivel 0 agrupa los temas amplios del corpus; las comunidades grandes se
+subdividen en el nivel siguiente. Claude resume de abajo arriba: cada tema amplio se escribe a
+partir de los informes de sus subtemas. El modo `global` puede fijar el nivel (`--level`,
+`communityLevel` o el selector «Nivel» de la UI). Configuración: `COMMUNITY_RESOLUTION`,
+`COMMUNITY_MAX_CLUSTER_SIZE`, `COMMUNITY_MAX_LEVELS` y `COMMUNITY_MAX_REPORTS` (ADR-010).
+
 ## Modos de consulta
 
 | Modo | Qué hace | Cuándo |
 |---|---|---|
 | `hybrid` | Vector + full-text fusionados con RRF. Solo fragmentos. | Línea base: preguntas que un pasaje responde. |
 | `graph` (por defecto) | Semillas → recorrido de 1–3 saltos → relaciones priorizadas + pasajes. | Preguntas multi-salto que cruzan documentos. |
-| `global` | Informes de comunidades + sus relaciones internas. | Preguntas temáticas ("¿principales riesgos?"). Requiere reconstruir comunidades. |
+| `global` | Informes de comunidades (jerarquía Leiden) + sus relaciones internas. `communityLevel` opcional: 0 = temas amplios. | Preguntas temáticas ("¿principales riesgos?"). Requiere reconstruir comunidades. |
 
 ## CLI
 
@@ -82,7 +91,8 @@ pnpm ingest samples/                       # ingesta sin servidor (espera a term
 pnpm ingest samples/formats/               # PDF, DOCX y HTML de ejemplo
 pnpm ingest https://ejemplo.com/informe.pdf   # también URLs (páginas, PDF, DOCX)
 pnpm ask "¿Quién firmó el contrato con Sensoria?" --mode graph --hops 2
-pnpm communities                           # detecta comunidades y genera informes
+pnpm communities                           # jerarquía Leiden + informes (imprime el árbol)
+pnpm ask "¿Cuáles son los grandes riesgos?" --mode global --level 0
 ```
 
 ## Evaluación (híbrido vs grafo)
@@ -111,11 +121,11 @@ todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/ad
 | `GET` | `/api/documents` · `/api/documents/:id` | Estado (`pending/processing/ready/failed`) y estadísticas de ingesta. |
 | `DELETE` | `/api/documents/:id` | Borra y poda del grafo lo que solo ese documento respaldaba. |
 | `POST` | `/api/documents/:id/retry` | Reintenta una ingesta fallida. |
-| `POST` | `/api/query` | `{question, mode?, maxHops?}` → respuesta, citas (con evidencia) y subgrafo usado. |
+| `POST` | `/api/query` | `{question, mode?, maxHops?, communityLevel?}` → respuesta, citas (con evidencia) y subgrafo usado. |
 | `POST` | `/api/query/stream` | Igual, en streaming (SSE): `context` (subgrafo) → `delta`* (texto) → `done` (respuesta final con citas validadas) o `error`. |
 | `GET` | `/api/queue` | Estado de la cola de ingesta: `queued`, `retrying`, `active`, `dead`, `driver`, `consuming`. |
 | `GET` | `/api/graph?limit=` · `/api/graph/stats` · `/api/entities/:id/neighborhood` | Exploración del grafo. |
-| `GET/POST` | `/api/communities` · `/api/communities/rebuild` | Comunidades e informes. |
+| `GET/POST` | `/api/communities` · `/api/communities/rebuild` | Jerarquía de comunidades (`level`, `parentId`) e informes; la reconstrucción devuelve el recuento por nivel. |
 | `GET` | `/healthz` · `/readyz` | Vida y disponibilidad (comprueba Postgres). |
 
 Con `API_TOKEN` definido, las rutas de escritura exigen `Authorization: Bearer <token>`

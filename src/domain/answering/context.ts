@@ -90,7 +90,11 @@ export function renderContext(context: AnswerContext): string {
   if (communities.length) {
     sections.push(
       '<community_reports>\n' +
-        communities.map((c) => `[${c.label}] ${c.community.title}\n${c.community.summary}`).join('\n\n') +
+        communities
+          .map(
+            (c) => `[${c.label}] ${c.community.title} (nivel ${c.community.level})\n${c.community.summary}`,
+          )
+          .join('\n\n') +
         '\n</community_reports>',
     );
   }

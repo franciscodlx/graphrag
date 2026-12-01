@@ -120,5 +120,16 @@ export function migrations(embeddingDim: number): readonly Migration[] {
           ADD COLUMN similarity real NOT NULL DEFAULT 1 CHECK (similarity > 0 AND similarity <= 1);
       `,
     },
+    {
+      // ADR-010: jerarquía de comunidades (Leiden). Las existentes quedan como nivel 0 sin padre.
+      version: '003_community_hierarchy',
+      sql: /* sql */ `
+        ALTER TABLE communities
+          ADD COLUMN level int NOT NULL DEFAULT 0 CHECK (level >= 0),
+          ADD COLUMN parent_id uuid REFERENCES communities(id) ON DELETE CASCADE;
+        CREATE INDEX communities_level_idx ON communities (level);
+        CREATE INDEX communities_parent_idx ON communities (parent_id);
+      `,
+    },
   ];
 }

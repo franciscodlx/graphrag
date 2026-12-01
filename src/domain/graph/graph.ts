@@ -48,6 +48,9 @@ export interface Community {
   readonly entityIds: readonly string[];
   /** Importancia relativa (tamaño + densidad); sirve para ordenar en búsqueda global. */
   readonly rank: number;
+  /** 0 = comunidades más amplias; cada nivel subdivide las grandes del anterior (ADR-010). */
+  readonly level: number;
+  readonly parentId: string | null;
 }
 
 export const EMPTY_SUBGRAPH: Subgraph = { entities: [], relations: [] };

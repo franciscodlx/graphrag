@@ -75,8 +75,20 @@ describe('API HTTP', () => {
     expect(hood.status).toBe(200);
 
     expect((await request(server).get('/api/graph/stats')).body).toMatchObject({ relations: 4, chunks: 3 });
-    expect((await request(server).post('/api/communities/rebuild')).body).toMatchObject({ communities: 1 });
-    expect((await request(server).get('/api/communities')).body.communities).toHaveLength(1);
+    // El corpus es una cadena de 6 entidades: Leiden la parte en 2 comunidades de un solo nivel.
+    expect((await request(server).post('/api/communities/rebuild')).body).toEqual({
+      communities: 2,
+      detected: 2,
+      levels: [2],
+    });
+    const listed = (await request(server).get('/api/communities')).body.communities;
+    expect(listed).toHaveLength(2);
+    expect(listed[0]).toMatchObject({ level: 0, parentId: null });
+
+    const badLevel = await request(server)
+      .post('/api/query')
+      .send({ question: 'resumen general', mode: 'global', communityLevel: 9 });
+    expect(badLevel.status).toBe(400);
   });
 
   it('reenviar el mismo contenido responde 200 con duplicate=true', async () => {
