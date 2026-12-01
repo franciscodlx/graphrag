@@ -8,6 +8,8 @@ export interface IngestionStats {
   readonly relations: number;
   /** Relaciones descartadas porque su cita no aparece literalmente en el fragmento. */
   readonly ungroundedRelations: number;
+  /** Relaciones aceptadas con cita aproximada (ADR-007). Ausente en documentos ingeridos antes. */
+  readonly fuzzyGroundedRelations?: number;
   readonly durationMs: number;
 }
 

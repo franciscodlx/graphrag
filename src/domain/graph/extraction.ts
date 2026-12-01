@@ -4,6 +4,7 @@ import {
   normalizeForMatch,
   normalizeRelationType,
 } from '../text/normalize.js';
+import { fuzzyFindQuote } from './fuzzy-quote.js';
 
 /** Lo que devuelve el extractor (LLM) para un fragmento, antes de validar. */
 export interface RawExtraction {
@@ -30,6 +31,8 @@ export interface GroundedRelation {
   readonly type: string;
   readonly description: string;
   readonly quote: string;
+  /** 1 = cita literal; <1 = emparejada de forma aproximada (la cita es el tramo literal del texto). */
+  readonly similarity: number;
 }
 
 export interface GroundedExtraction {
@@ -48,7 +51,12 @@ const MIN_QUOTE_LENGTH = 8;
  * entidades extraídas del mismo fragmento. Así cada arista del grafo es auditable y ninguna
  * respuesta puede citar algo que los documentos no dicen.
  */
-export function groundExtraction(raw: RawExtraction, chunkText: string): GroundedExtraction {
+export function groundExtraction(
+  raw: RawExtraction,
+  chunkText: string,
+  options: { minSimilarity?: number } = {},
+): GroundedExtraction {
+  const minSimilarity = options.minSimilarity ?? 1;
   const haystack = normalizeForMatch(chunkText);
 
   const entities = new Map<string, GroundedEntity>();
@@ -77,14 +85,23 @@ export function groundExtraction(raw: RawExtraction, chunkText: string): Grounde
     const label = `${r.source} -[${type}]-> ${r.target}`;
     const quote = r.quote.trim();
 
-    const reason = rejectionReason(sourceKey, targetKey, quote, entities, haystack);
+    let reason = rejectionReason(sourceKey, targetKey, quote, entities, haystack);
+    let evidence = { quote, similarity: 1 };
+    if (reason === 'quote_not_found') {
+      // Solo si el modelo parafraseó levemente: se guarda el tramo literal del fragmento (ADR-007).
+      const match = fuzzyFindQuote(quote, chunkText, minSimilarity);
+      if (match) {
+        reason = null;
+        evidence = { quote: match.span, similarity: match.similarity };
+      }
+    }
     if (reason) {
       rejected.push({ relation: label, reason });
       continue;
     }
     const id = `${sourceKey}|${type}|${targetKey}`;
     if (!relations.has(id)) {
-      relations.set(id, { sourceKey, targetKey, type, description: r.description.trim(), quote });
+      relations.set(id, { sourceKey, targetKey, type, description: r.description.trim(), ...evidence });
     }
   }
 

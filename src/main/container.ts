@@ -97,6 +97,7 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
       embeddingBatchSize: 16,
       entityMergeThreshold: config.ENTITY_MERGE_THRESHOLD,
       knownEntitiesHint: 60,
+      groundingMinSimilarity: config.GROUNDING_MIN_SIMILARITY,
     },
   );
   const queue = new InProcessQueue(

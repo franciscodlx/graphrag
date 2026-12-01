@@ -16,3 +16,4 @@ respuesta, `resolveCitations` elimina cualquier etiqueta que no exista en el con
 - Cada arista es auditable: relación → cita → fragmento → documento.
 - Se pierden relaciones que el modelo parafrasea; se miden en `stats.ungroundedRelations`. Si el
   porcentaje fuese alto, la siguiente iteración sería un emparejamiento difuso acotado.
+  → Hecho en ADR-007.

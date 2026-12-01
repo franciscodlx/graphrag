@@ -35,6 +35,8 @@ const schema = z
     CHUNK_OVERLAP: z.coerce.number().int().min(0).default(150),
     INGEST_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
     ENTITY_MERGE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.93),
+    /** Similitud mínima para aceptar una cita no literal (ADR-007); 1 = solo citas literales. */
+    GROUNDING_MIN_SIMILARITY: z.coerce.number().min(0.75).max(1).default(0.85),
     DEFAULT_MAX_HOPS: z.coerce.number().int().min(1).max(3).default(2),
   })
   .superRefine((env, ctx) => {

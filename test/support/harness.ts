@@ -63,6 +63,7 @@ export function buildHarness(
       embeddingBatchSize: 8,
       entityMergeThreshold: options.mergeThreshold ?? 0.97,
       knownEntitiesHint: 20,
+      groundingMinSimilarity: 0.85,
     },
   );
   const queue: IngestionQueue = new InProcessQueue((id) => processDocument.execute(id), 1, silentLogger);

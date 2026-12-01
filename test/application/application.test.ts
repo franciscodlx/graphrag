@@ -67,7 +67,35 @@ describe('ingesta', () => {
       { title: 'Socios', content: 'A Corp y B Corp firmaron una alianza estratégica en 2024.' },
     ]);
     const [doc] = await h.manage.list();
-    expect(doc?.stats).toMatchObject({ relations: 1, ungroundedRelations: 1 });
+    expect(doc?.stats).toMatchObject({ relations: 1, ungroundedRelations: 1, fuzzyGroundedRelations: 0 });
+  });
+
+  it('acepta citas casi literales guardando el texto real del documento (ADR-007)', async () => {
+    const content = 'El contrato con Sensoria fue firmado por Andrés Pons el 3 de marzo de 2025.';
+    const extractor = new FakeExtractor(() => ({
+      entities: [
+        { name: 'Andrés Pons', type: 'PERSON', description: '' },
+        { name: 'Sensoria', type: 'ORGANIZATION', description: '' },
+      ],
+      relations: [
+        {
+          source: 'Andrés Pons',
+          target: 'Sensoria',
+          type: 'SIGNED_CONTRACT_WITH',
+          description: '',
+          quote: 'contrato con Sensoria firmado por Andrés Pons el 3 de marzo',
+        },
+      ],
+    }));
+    const h = buildHarness({ extractor });
+    await ingest(h, [{ title: 'Contrato', content }]);
+    const [doc] = await h.manage.list();
+    expect(doc?.stats).toMatchObject({ relations: 1, ungroundedRelations: 0, fuzzyGroundedRelations: 1 });
+    const { relations } = await h.explore.snapshot(10);
+    const evidence = relations[0]?.evidence[0];
+    expect(evidence?.quote).toBe('contrato con Sensoria fue firmado por Andrés Pons el 3 de marzo');
+    expect(evidence?.similarity).toBeGreaterThanOrEqual(0.85);
+    expect(evidence?.similarity).toBeLessThan(1);
   });
 
   it('es idempotente por contenido y reemplaza versiones del mismo origen', async () => {

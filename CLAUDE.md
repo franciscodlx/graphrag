@@ -13,7 +13,7 @@ RAG híbrido + grafo de conocimiento extraído con Claude, citas verificables po
 ## Reglas
 
 - Clean Architecture: `domain` puro → `application` (casos de uso + puertos) → `infrastructure` / `presentation` → `main`. ESLint falla si se cruza una frontera.
-- Ninguna relación entra al grafo sin cita literal verificada (`groundExtraction`); ninguna cita llega al usuario sin existir en el contexto (`resolveCitations`). No relajar ninguna de las dos sin ADR.
+- Ninguna relación entra al grafo sin cita verificada contra el fragmento (`groundExtraction`: literal, o aproximada acotada por ADR-007 guardando siempre el texto literal); ninguna cita llega al usuario sin existir en el contexto (`resolveCitations`). No relajar ninguna de las dos sin ADR.
 - Cada puerto de datos tiene adaptador Postgres **y** en memoria con la misma semántica; los tests de aplicación usan memoria y `test/infrastructure` repite el escenario contra Postgres.
 - Migraciones en `infrastructure/persistence/postgres/migrations.ts`; nunca editar una aplicada (crear `00N_…`). La dimensión de embeddings es parte del esquema (ADR-003).
 - Claude solo vía `ClaudeStructuredClient` (salida Zod, refusal/max_tokens como errores). Modelo por defecto `claude-opus-5-5`; los system prompts no llevan datos variables (caché).

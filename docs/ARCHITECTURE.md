@@ -29,7 +29,10 @@ y ejecutar exactamente el mismo escenario contra Postgres en el test de integrac
    entidades ya vistas en el documento para que reutilice nombres.
 4. **Grounding** (`domain/graph/extraction.ts`): una relación entra solo si su cita aparece
    literalmente (normalizada) en el fragmento y sus dos extremos son entidades del fragmento.
-   Lo descartado se cuenta en `stats.ungroundedRelations`.
+   Si no aparece literal, se acepta un emparejamiento aproximado acotado (`fuzzy-quote.ts`,
+   ADR-007): similitud ≥ `GROUNDING_MIN_SIMILARITY`, mismos números y negaciones; se guarda el tramo
+   literal del documento y su similitud. Lo descartado se cuenta en `stats.ungroundedRelations` y
+   lo aproximado en `stats.fuzzyGroundedRelations`.
 5. **Resolución de entidades** (`EntityResolver`): clave canónica (incluye alias) y, si no, similitud
    semántica ≥ umbral dentro del mismo tipo; la variante queda como alias.
 6. **Aristas**: `(source, target, type)` es única; cada fragmento que la respalda añade evidencia y
@@ -68,7 +71,7 @@ Propagación de etiquetas ponderada y determinista sobre el grafo → hasta 40 c
 
 `documents` 1─* `chunks` (vector + tsvector) · `entities` (vector, alias) · `entity_mentions`
 (entidad ↔ fragmento) · `relations` (única por source/target/type, peso) · `relation_evidence`
-(relación ↔ fragmento + cita) · `communities` (vector). Todo en cascada desde `documents`.
+(relación ↔ fragmento + cita + similitud) · `communities` (vector). Todo en cascada desde `documents`.
 
 ## Seguridad y operación
 

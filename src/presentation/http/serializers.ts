@@ -13,7 +13,13 @@ export interface SubgraphResponse {
     type: string;
     description: string;
     weight: number;
-    evidence: { quote: string; documentId: string; documentTitle: string; chunkId: string }[];
+    evidence: {
+      quote: string;
+      similarity: number;
+      documentId: string;
+      documentTitle: string;
+      chunkId: string;
+    }[];
   }[];
 }
 
@@ -35,6 +41,7 @@ export function toSubgraphResponse(subgraph: Subgraph): SubgraphResponse {
       weight: r.weight,
       evidence: r.evidence.map((e) => ({
         quote: e.quote,
+        similarity: e.similarity,
         documentId: e.documentId,
         documentTitle: e.documentTitle,
         chunkId: e.chunkId,
@@ -54,6 +61,7 @@ function toCitation(item: ContextItem): Record<string, unknown> {
         description: item.relation.description,
         evidence: item.relation.evidence.map((e) => ({
           quote: e.quote,
+          similarity: e.similarity,
           documentId: e.documentId,
           documentTitle: e.documentTitle,
         })),

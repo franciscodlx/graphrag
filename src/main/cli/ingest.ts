@@ -33,6 +33,7 @@ try {
       entidades: d.stats?.entities ?? '-',
       relaciones: d.stats?.relations ?? '-',
       'sin grounding': d.stats?.ungroundedRelations ?? '-',
+      aproximadas: d.stats?.fuzzyGroundedRelations ?? '-',
       error: d.error ?? '',
     })),
   );

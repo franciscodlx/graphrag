@@ -352,10 +352,16 @@ export class PostgresGraphRepository implements GraphRepository {
     return firstId(rows);
   }
 
-  async addEvidence(ev: { relationId: string; chunkId: string; quote: string }): Promise<void> {
+  async addEvidence(ev: {
+    relationId: string;
+    chunkId: string;
+    quote: string;
+    similarity: number;
+  }): Promise<void> {
     await this.pool.query(
-      `INSERT INTO relation_evidence (relation_id, chunk_id, quote) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-      [ev.relationId, ev.chunkId, ev.quote],
+      `INSERT INTO relation_evidence (relation_id, chunk_id, quote, similarity) VALUES ($1, $2, $3, $4)
+       ON CONFLICT DO NOTHING`,
+      [ev.relationId, ev.chunkId, ev.quote, ev.similarity],
     );
   }
 
@@ -494,10 +500,11 @@ export class PostgresGraphRepository implements GraphRepository {
       relation_id: string;
       chunk_id: string;
       quote: string;
+      similarity: number;
       document_id: string;
       document_title: string;
     }>(
-      `SELECT ev.relation_id, ev.chunk_id, ev.quote, d.id AS document_id, d.title AS document_title
+      `SELECT ev.relation_id, ev.chunk_id, ev.quote, ev.similarity, d.id AS document_id, d.title AS document_title
          FROM relation_evidence ev JOIN chunks c ON c.id = ev.chunk_id JOIN documents d ON d.id = c.document_id
         WHERE ev.relation_id = ANY($1::uuid[]) ORDER BY d.title, c.ordinal`,
       [relationIds],
@@ -511,6 +518,7 @@ export class PostgresGraphRepository implements GraphRepository {
         documentId: e.document_id,
         documentTitle: e.document_title,
         quote: e.quote,
+        similarity: e.similarity,
       });
       evidence.set(e.relation_id, list);
     }

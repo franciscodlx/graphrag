@@ -73,7 +73,12 @@ export interface GraphRepository {
   addMentions(entityId: string, chunkIds: readonly string[]): Promise<void>;
   /** Inserta o refuerza (+1 de peso) la relación (source, target, type) y devuelve su id. */
   upsertRelation(relation: Omit<Relation, 'weight'>): Promise<string>;
-  addEvidence(evidence: { relationId: string; chunkId: string; quote: string }): Promise<void>;
+  addEvidence(evidence: {
+    relationId: string;
+    chunkId: string;
+    quote: string;
+    similarity: number;
+  }): Promise<void>;
   /** Recalcula pesos y borra relaciones sin evidencia y entidades sin menciones. */
   pruneOrphans(): Promise<{ relations: number; entities: number }>;
 

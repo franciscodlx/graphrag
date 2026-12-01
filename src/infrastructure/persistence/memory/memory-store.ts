@@ -32,6 +32,7 @@ interface StoredEvidence {
   relationId: string;
   chunkId: string;
   quote: string;
+  similarity: number;
 }
 
 /**

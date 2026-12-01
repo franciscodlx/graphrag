@@ -16,6 +16,9 @@ pregunta ─► semillas (entidades similares + mencionadas) ─► subgrafo ─
 Cada arista del grafo existe porque una frase concreta de un documento la respalda. La respuesta
 cita esas aristas (`[R3]`) y la API devuelve, por cada cita, la relación, la cita literal y el
 documento de origen. Las citas que el modelo invente se eliminan antes de llegar al usuario.
+Si el modelo copia la cita casi bien (una palabra omitida, una errata), se acepta con un
+emparejamiento aproximado acotado que nunca tolera cambios de números ni negaciones, y se guarda
+el texto real del documento marcado como "cita aproximada" (ADR-007, `GROUNDING_MIN_SIMILARITY`).
 
 **Stack:** Node 22 + TypeScript estricto · Express 5 · PostgreSQL 17 + pgvector (HNSW) + full-text ·
 Claude (`claude-opus-5-5`, salidas estructuradas Zod) · embeddings locales multilingües

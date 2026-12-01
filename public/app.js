@@ -94,6 +94,9 @@ async function refreshDocuments() {
                 (d.stats.ungroundedRelations
                   ? ` · ${d.stats.ungroundedRelations} descartadas sin cita`
                   : '') +
+                (d.stats.fuzzyGroundedRelations
+                  ? ` · ${d.stats.fuzzyGroundedRelations} con cita aproximada`
+                  : '') +
                 ` · ${(d.stats.durationMs / 1000).toFixed(1)} s`
             : (d.error ?? 'Esperando procesamiento…'),
         ),
@@ -331,8 +334,22 @@ function renderAnswer(result) {
   $('#citations').replaceChildren(...result.citations.map(citationItem));
 }
 
-function quote(text, source) {
-  return el('blockquote', {}, el('div', {}, `“${text}”`), el('footer', {}, source));
+function quote(text, source, similarity = 1) {
+  const footer = el('footer', {}, source);
+  if (similarity < 1) {
+    footer.append(
+      ' ',
+      el(
+        'span',
+        {
+          class: 'fuzzy',
+          title: 'El modelo citó con pequeñas diferencias; se muestra el texto literal del documento.',
+        },
+        `cita aproximada · ${Math.round(similarity * 100)} %`,
+      ),
+    );
+  }
+  return el('blockquote', {}, el('div', {}, `“${text}”`), footer);
 }
 
 function citationItem(c) {
@@ -345,7 +362,7 @@ function citationItem(c) {
       ' ',
       el('span', { class: 'statement' }, c.statement),
       el('div', { class: 'muted' }, c.description),
-      ...c.evidence.map((e) => quote(e.quote, e.documentTitle)),
+      ...c.evidence.map((e) => quote(e.quote, e.documentTitle, e.similarity)),
     );
   }
   if (c.kind === 'chunk') {
@@ -383,7 +400,9 @@ function openCitation(c) {
 function openEvidence(title, description, evidence) {
   $('#evidence-title').textContent = title;
   $('#evidence-desc').textContent = description;
-  $('#evidence-list').replaceChildren(...evidence.map((e) => el('li', {}, quote(e.quote, e.documentTitle))));
+  $('#evidence-list').replaceChildren(
+    ...evidence.map((e) => el('li', {}, quote(e.quote, e.documentTitle, e.similarity))),
+  );
   $('#evidence').showModal();
 }
 

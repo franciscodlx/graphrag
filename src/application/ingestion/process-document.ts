@@ -19,6 +19,8 @@ export interface ProcessDocumentSettings {
   readonly entityMergeThreshold: number;
   /** Cuántas entidades conocidas del documento se pasan al extractor como vocabulario. */
   readonly knownEntitiesHint: number;
+  /** Similitud mínima de una cita no literal (ADR-007); 1 = solo literales. */
+  readonly groundingMinSimilarity: number;
 }
 
 /**
@@ -74,6 +76,7 @@ export class ProcessDocument {
       const entityIds = new Set<string>();
       let relations = 0;
       let ungrounded = 0;
+      let fuzzy = 0;
 
       for (const chunk of stored) {
         const raw = await extractor.extract({
@@ -81,7 +84,9 @@ export class ProcessDocument {
           chunkText: chunk.text,
           knownEntities: [...known.values()].slice(-this.settings.knownEntitiesHint),
         });
-        const grounded = groundExtraction(raw, chunk.text);
+        const grounded = groundExtraction(raw, chunk.text, {
+          minSimilarity: this.settings.groundingMinSimilarity,
+        });
         ungrounded += grounded.rejected.length;
         if (grounded.rejected.length) {
           logger.debug('Relaciones descartadas en grounding', {
@@ -113,8 +118,14 @@ export class ProcessDocument {
             type: relation.type,
             description: relation.description,
           });
-          await graph.addEvidence({ relationId, chunkId: chunk.id, quote: relation.quote });
+          await graph.addEvidence({
+            relationId,
+            chunkId: chunk.id,
+            quote: relation.quote,
+            similarity: relation.similarity,
+          });
           relations++;
+          if (relation.similarity < 1) fuzzy++;
         }
         logger.debug('Fragmento procesado', {
           chunk: chunk.ordinal,
@@ -128,6 +139,7 @@ export class ProcessDocument {
         entities: entityIds.size,
         relations,
         ungroundedRelations: ungrounded,
+        fuzzyGroundedRelations: fuzzy,
         durationMs: clock.now().getTime() - startedAt.getTime(),
       };
       await documents.updateStatus(documentId, 'ready', { stats, error: null, at: clock.now() });

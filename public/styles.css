@@ -351,6 +351,12 @@ blockquote footer {
   color: var(--muted);
   font-size: 0.78rem;
 }
+blockquote .fuzzy {
+  padding: 0 0.35rem;
+  border: 1px dashed currentColor;
+  border-radius: 4px;
+  white-space: nowrap;
+}
 
 .graph {
   height: min(70vh, 640px);

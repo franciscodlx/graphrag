@@ -112,5 +112,13 @@ export function migrations(embeddingDim: number): readonly Migration[] {
         );
       `,
     },
+    {
+      // ADR-007: similitud de la cita (1 = literal). Las evidencias previas eran todas literales.
+      version: '002_evidence_similarity',
+      sql: /* sql */ `
+        ALTER TABLE relation_evidence
+          ADD COLUMN similarity real NOT NULL DEFAULT 1 CHECK (similarity > 0 AND similarity <= 1);
+      `,
+    },
   ];
 }

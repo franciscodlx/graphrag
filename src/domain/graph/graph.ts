@@ -27,6 +27,8 @@ export interface Evidence {
   readonly documentId: string;
   readonly documentTitle: string;
   readonly quote: string;
+  /** 1 = cita literal; <1 = aproximada (la cita sigue siendo texto literal del fragmento). */
+  readonly similarity: number;
 }
 
 export interface RelationWithEvidence extends Relation {

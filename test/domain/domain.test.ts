@@ -270,7 +270,7 @@ describe('recuperación', () => {
     type: 'R',
     description: '',
     weight,
-    evidence: [{ relationId: id, chunkId, documentId: 'd', documentTitle: 'Doc', quote: 'q' }],
+    evidence: [{ relationId: id, chunkId, documentId: 'd', documentTitle: 'Doc', quote: 'q', similarity: 1 }],
   });
 
   it('prioriza relaciones cercanas, respaldadas por fragmentos relevantes y con más peso', () => {
@@ -321,6 +321,7 @@ describe('contexto y citas', () => {
               documentId: 'd',
               documentTitle: 'Contrato',
               quote: 'Sensoria suministra TX-40',
+              similarity: 1,
             },
           ],
         },
@@ -344,5 +345,60 @@ describe('contexto y citas', () => {
     expect(resolved.answer).toBe('TX-40 viene de Sensoria [R1]. Ver [C1] y.');
     expect(resolved.cited.map((c) => c.label)).toEqual(['R1', 'C1']);
     expect(resolved.invalidMarkers).toEqual(['R9', 'K7']);
+  });
+});
+
+describe('grounding aproximado (ADR-007)', () => {
+  const chunk =
+    'El contrato con Sensoria fue firmado por Andrés Pons el 3 de marzo y no incluye penalizaciones.';
+  const entities = [
+    { name: 'Sensoria', type: 'org', description: '' },
+    { name: 'Andrés Pons', type: 'person', description: '' },
+  ];
+  const relation = (quote: string) => ({
+    entities,
+    relations: [{ source: 'Andrés Pons', target: 'Sensoria', type: 'SIGNED', description: '', quote }],
+  });
+
+  it('acepta una paráfrasis leve y guarda el tramo literal del fragmento', () => {
+    const result = groundExtraction(
+      relation('contrato con Sensoria firmado por Andrés Pons el 3 de marzo'),
+      chunk,
+      {
+        minSimilarity: 0.85,
+      },
+    );
+    expect(result.relations).toHaveLength(1);
+    expect(result.relations[0]?.quote).toBe(
+      'contrato con Sensoria fue firmado por Andrés Pons el 3 de marzo',
+    );
+    expect(result.relations[0]?.similarity).toBeLessThan(1);
+  });
+
+  it('rechaza si cambia un número o una negación, o si está desactivado', () => {
+    const opts = { minSimilarity: 0.85 };
+    expect(
+      groundExtraction(
+        relation('contrato con Sensoria fue firmado por Andrés Pons el 4 de marzo'),
+        chunk,
+        opts,
+      ).relations,
+    ).toHaveLength(0);
+    expect(
+      groundExtraction(
+        relation('firmado por Andrés Pons el 3 de marzo y incluye penalizaciones'),
+        chunk,
+        opts,
+      ).relations,
+    ).toHaveLength(0);
+    expect(
+      groundExtraction(relation('contrato con Sensoria firmado por Andrés Pons el 3 de marzo'), chunk)
+        .relations,
+    ).toHaveLength(0);
+  });
+
+  it('las citas literales siguen marcándose con similitud 1', () => {
+    const result = groundExtraction(relation('firmado por Andrés Pons'), chunk, { minSimilarity: 0.85 });
+    expect(result.relations[0]?.similarity).toBe(1);
   });
 });
