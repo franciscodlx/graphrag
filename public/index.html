@@ -24,7 +24,7 @@
     <main class="layout">
       <section class="panel" aria-labelledby="docs-title">
         <h2 id="docs-title">Documentos</h2>
-        <form id="doc-form" class="stack">
+        <form id="doc-form" class="stack" novalidate>
           <label>
             Título
             <input name="title" required maxlength="300" placeholder="Contrato con proveedor…" />
@@ -40,13 +40,25 @@
             ></textarea>
           </label>
           <label class="file">
-            …o carga un fichero .md / .txt
-            <input type="file" name="file" accept=".md,.markdown,.txt,text/plain,text/markdown" multiple />
+            …o carga ficheros (PDF, Word .docx, HTML, Markdown, texto)
+            <input
+              type="file"
+              name="file"
+              accept=".pdf,.docx,.html,.htm,.md,.markdown,.txt,application/pdf,text/plain,text/markdown,text/html"
+              multiple
+            />
           </label>
           <div class="row">
             <button type="submit">Ingerir</button>
             <output id="doc-status" class="muted"></output>
           </div>
+        </form>
+        <form id="url-form" class="row url-form">
+          <label class="grow">
+            <span class="visually-hidden">URL de una página o documento</span>
+            <input type="url" name="url" required placeholder="https://… (página, PDF o DOCX)" />
+          </label>
+          <button type="submit" class="secondary">Importar URL</button>
         </form>
         <ul id="doc-list" class="doc-list" aria-label="Documentos ingeridos"></ul>
         <div class="row">

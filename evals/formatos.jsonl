@@ -1,0 +1,8 @@
+// Casos que cruzan los documentos importados de samples/formats/ (PDF, DOCX, HTML) con el corpus Markdown.
+// Ingesta: pnpm eval --dataset evals/formatos.jsonl --ingest samples/ --ingest samples/formats/
+{"id":"pdf-audit-deadline","category":"single-hop","question":"¿Antes de qué fecha debe Sensoria Ltda. presentar su plan de acción correctivo?","facts":[["31 de marzo de 2027"]],"sources":["auditoría de calidad a Sensoria"]}
+{"id":"pdf-audit-firm-lead","category":"multi-hop","question":"¿Quién dirige la firma que auditó al proveedor cuyo firmware causó el incidente INC-2291?","facts":[["Raúl Medina"],["Calidad Norte"]],"sources":["auditoría de calidad a Sensoria"]}
+{"id":"docx-termika-pilot","category":"single-hop","question":"¿Qué sensor de Termika se probó en el piloto y en qué almacén?","facts":[["TK-9"],["Guadalajara"]],"sources":["Evaluación técnica de Termika"]}
+{"id":"docx-evaluator-chain","category":"multi-hop","question":"¿A quién reporta la jefa directa de la persona que evaluó a Termika S.A.?","facts":[["Tomás Ibarra"]],"sources":["Evaluación técnica de Termika","Memorándum de organización"],"maxHops":3}
+{"id":"html-expansion-precision","category":"multi-hop","question":"¿Qué precisión tienen los sensores que se instalarán en la ampliación del Proyecto Aurora a Guadalajara?","facts":[["0,2 °C","0,2"]],"sources":["Evaluación técnica de Termika"]}
+{"id":"unanswerable-audit-fee","category":"unanswerable","question":"¿Cuánto cobró Calidad Norte S.C. por la auditoría a Sensoria?","answerable":false,"facts":[],"sources":[]}

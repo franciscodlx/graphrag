@@ -1,5 +1,6 @@
 /**
- * Ingesta por línea de comandos (sin servidor): `pnpm ingest samples/` o `pnpm ingest a.md b.txt`.
+ * Ingesta por línea de comandos (sin servidor): `pnpm ingest samples/`, `pnpm ingest a.md b.pdf c.docx`
+ * o `pnpm ingest https://…`.
  * Usa los mismos casos de uso que la API y espera a que termine el procesamiento.
  */
 import { createPino, PinoLogger } from '../../infrastructure/logging/pino-logger.js';
@@ -11,7 +12,7 @@ const LABEL = { duplicate: '= sin cambios', replaced: '↻ reemplazado', queued:
 
 const args = process.argv.slice(2);
 if (!args.length) {
-  console.error('Uso: pnpm ingest <fichero|directorio>...');
+  console.error('Uso: pnpm ingest <fichero|directorio|url>...   (md, txt, pdf, docx, html)');
   process.exit(1);
 }
 
@@ -20,8 +21,8 @@ const logger = new PinoLogger(createPino(config.LOG_LEVEL, true));
 const container = await buildContainer(config, logger);
 
 try {
-  await ingestFiles(container, args, (file, outcome) => {
-    console.log(`${LABEL[outcome]}  ${file}`);
+  await ingestFiles(container, args, (item, outcome, format) => {
+    console.log(`${LABEL[outcome]}  [${format}] ${item}`);
   });
 
   const docs = await container.http.manageDocuments.list();

@@ -4,7 +4,10 @@ import { ManageDocuments } from '../application/documents/manage-documents.js';
 import { RunEvaluation } from '../application/evaluation/run-evaluation.js';
 import { ExploreGraph } from '../application/graph/explore-graph.js';
 import { ProcessDocument } from '../application/ingestion/process-document.js';
+import { ImportDocument } from '../application/ingestion/import-document.js';
 import { SubmitDocument } from '../application/ingestion/submit-document.js';
+import { SafeHttpFetcher } from '../infrastructure/importing/safe-http-fetcher.js';
+import { DefaultTextExtractor } from '../infrastructure/importing/text-extractor.js';
 import { type Embedder } from '../application/ports/ai.js';
 import {
   type ChunkRepository,
@@ -106,8 +109,23 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
     logger.child({ component: 'queue' }),
   );
 
+  const submitDocument = new SubmitDocument({ documents, graph, queue, hasher: sha256Hasher, ...deps });
+  const importMaxBytes = config.IMPORT_MAX_MB * 1024 * 1024;
   const http: Container['http'] = {
-    submitDocument: new SubmitDocument({ documents, graph, queue, hasher: sha256Hasher, ...deps }),
+    submitDocument,
+    importDocument: new ImportDocument({
+      submit: submitDocument,
+      extractor: new DefaultTextExtractor(),
+      fetcher: new SafeHttpFetcher({
+        maxBytes: importMaxBytes,
+        timeoutMs: config.IMPORT_TIMEOUT_MS,
+        maxRedirects: 5,
+        allowPrivateNetworks: config.IMPORT_ALLOW_PRIVATE_NETWORKS,
+        userAgent: 'graphrag-importer/0.1',
+      }),
+      logger: deps.logger,
+    }),
+    importMaxBytes,
     manageDocuments: new ManageDocuments({ documents, graph, queue, clock: systemClock }),
     answerQuestion: new AnswerQuestion(
       {

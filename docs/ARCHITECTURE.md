@@ -9,6 +9,7 @@ src/
   application/     Casos de uso + puertos (interfaces). Orquesta, no conoce Postgres ni Claude.
     ports/         repositories · ai (Embedder, KnowledgeExtractor, AnswerGenerator, CommunitySummarizer)
                    jobs (IngestionQueue) · system (Logger, Clock, IdGenerator, ContentHasher)
+                   importing (TextExtractor, UrlFetcher)
   infrastructure/  Adaptadores: Postgres/pgvector, memoria, Claude, embeddings, cola, logging.
   presentation/    HTTP (Express 5): validación Zod, traducción de errores, serialización.
   main/            Composition root (container), configuración validada, servidor y CLIs.
@@ -18,6 +19,14 @@ La dependencia solo apunta hacia dentro y **ESLint falla si se cruza una fronter
 (`eslint.config.mjs`). Cada puerto de datos tiene implementación Postgres y en memoria con la misma
 semántica (incluidos los borrados en cascada), lo que permite probar todos los casos de uso sin BD
 y ejecutar exactamente el mismo escenario contra Postgres en el test de integración.
+
+## Importación (`ImportDocument`)
+
+Bytes (subida, fichero del CLI o descarga) → `detectFormat` por firma → texto: PDF con `unpdf`,
+DOCX con `mammoth` → HTML, HTML con Readability → Markdown ligero (`html-to-text.ts`) →
+`cleanExtractedText` → `SubmitDocument`. Markdown y texto pasan sin tocar, así que el hash coincide
+con el de `POST /api/documents`. Las URLs se descargan con `SafeHttpFetcher`, que valida la IP al
+conectar (SSRF y DNS rebinding), sigue las redirecciones a mano y acota tamaño y tiempo. Ver ADR-008.
 
 ## Ingesta (`ProcessDocument`)
 

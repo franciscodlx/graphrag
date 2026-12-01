@@ -26,19 +26,21 @@ const state = { info: null, token: null, cy: null, lastQuery: null };
 
 // --- API ------------------------------------------------------------------------------
 
-async function api(path, { method = 'GET', body } = {}) {
+/** `body` se envía como JSON; `file` (Blob/File) se envía en bruto con su tipo. */
+async function api(path, { method = 'GET', body, file } = {}) {
   const headers = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
+  if (file) headers['content-type'] = file.type || 'application/octet-stream';
   if (method !== 'GET' && state.token) headers.authorization = `Bearer ${state.token}`;
   const res = await fetch(`/api${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: file ?? (body === undefined ? undefined : JSON.stringify(body)),
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && state.info?.writeRequiresToken) {
     state.token = prompt('Esta instancia exige API_TOKEN para escribir:') ?? null;
-    if (state.token) return api(path, { method, body });
+    if (state.token) return api(path, { method, body, file });
   }
   if (!res.ok) throw new Error(data.error_description ?? `Error ${res.status}`);
   return data;
@@ -129,25 +131,51 @@ async function submitDocuments(event) {
   const status = $('#doc-status');
   const button = form.querySelector('button[type=submit]');
   const files = [...form.file.files];
-  const docs = files.length
-    ? await Promise.all(
-        files.map(async (f) => {
-          const content = await f.text();
-          const heading = /^#\s+(.+)$/m.exec(content)?.[1];
-          return { title: heading ?? f.name.replace(/\.[^.]+$/, ''), content, source: `upload://${f.name}` };
-        }),
-      )
-    : [{ title: form.title.value, content: form.content.value }];
-
+  // Con ficheros no hace falta título ni contenido: el servidor extrae el texto (PDF, DOCX, HTML…).
   if (!files.length && !form.reportValidity()) return;
   button.disabled = true;
   try {
     let queued = 0;
-    for (const doc of docs) {
-      const r = await api('/documents', { method: 'POST', body: doc });
+    const total = files.length || 1;
+    if (files.length) {
+      for (const [i, file] of files.entries()) {
+        status.textContent = `Subiendo ${i + 1}/${total}: ${file.name}…`;
+        const r = await api(`/documents/import?filename=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          file,
+        });
+        if (!r.duplicate) queued++;
+      }
+    } else {
+      const r = await api('/documents', {
+        method: 'POST',
+        body: { title: form.title.value, content: form.content.value },
+      });
       if (!r.duplicate) queued++;
     }
-    status.textContent = `${queued} encolado(s), ${docs.length - queued} sin cambios.`;
+    status.textContent = `${queued} encolado(s), ${total - queued} sin cambios.`;
+    form.reset();
+    await refreshAll();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function importUrl(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = $('#doc-status');
+  const button = form.querySelector('button[type=submit]');
+  if (!form.reportValidity()) return;
+  button.disabled = true;
+  status.textContent = 'Descargando…';
+  try {
+    const r = await api('/documents/import-url', { method: 'POST', body: { url: form.url.value } });
+    status.textContent = r.duplicate
+      ? `Sin cambios: «${r.document.title}» ya estaba ingerido.`
+      : `${r.replaced ? 'Reemplazado' : 'Encolado'}: «${r.document.title}» (${r.format}, ${r.characters} caracteres).`;
     form.reset();
     await refreshAll();
   } catch (error) {
@@ -499,6 +527,7 @@ async function showSnapshot() {
 async function main() {
   state.info = await api('/info');
   $('#doc-form').addEventListener('submit', (e) => void submitDocuments(e));
+  $('#url-form').addEventListener('submit', (e) => void importUrl(e));
   $('#ask-form').addEventListener('submit', (e) => void ask(e));
   $('#graph-all').addEventListener('click', () => {
     state.lastQuery = null;

@@ -40,6 +40,17 @@ quedan en `failed` y se pueden reintentar desde la UI o con `POST /api/documents
 
 Todo en contenedores: `pnpm up` (Postgres + app; lee `.env`).
 
+## Formatos e importación por URL
+
+PDF (con capa de texto), Word `.docx`, HTML, Markdown y texto, desde la UI, la API o el CLI. El
+formato se detecta por los bytes, no por la extensión. Las páginas web se reducen a su contenido
+principal (sin menús ni pies). La importación por URL bloquea direcciones privadas, loopback y de
+metadatos de la nube, también tras redirecciones o con DNS manipulado (ADR-008). Para probar con
+un servidor local, `IMPORT_ALLOW_PRIVATE_NETWORKS=true` (solo desarrollo).
+
+`samples/formats/` trae un PDF, un DOCX y una página HTML que amplían el corpus, y
+`evals/formatos.jsonl` tiene preguntas que cruzan esos formatos con los Markdown.
+
 ## Modos de consulta
 
 | Modo | Qué hace | Cuándo |
@@ -52,6 +63,8 @@ Todo en contenedores: `pnpm up` (Postgres + app; lee `.env`).
 
 ```bash
 pnpm ingest samples/                       # ingesta sin servidor (espera a terminar)
+pnpm ingest samples/formats/               # PDF, DOCX y HTML de ejemplo
+pnpm ingest https://ejemplo.com/informe.pdf   # también URLs (páginas, PDF, DOCX)
 pnpm ask "¿Quién firmó el contrato con Sensoria?" --mode graph --hops 2
 pnpm communities                           # detecta comunidades y genera informes
 ```
@@ -77,6 +90,8 @@ todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/ad
 | Método | Ruta | Descripción |
 |---|---|---|
 | `POST` | `/api/documents` | `{title, content, source?}` → 202 (encolado) · 200 si el contenido ya existía. Mismo `source` con otro contenido ⇒ reemplaza. |
+| `POST` | `/api/documents/import?filename=&title=` | Fichero en bruto en el cuerpo (PDF, DOCX, HTML, Markdown, texto; máx. `IMPORT_MAX_MB`). Extrae el texto y lo encola. 415 si el formato no se soporta. |
+| `POST` | `/api/documents/import-url` | `{url, title?}` → descarga (con defensa SSRF), extrae y encola. Reimportar la misma URL reemplaza la versión anterior. |
 | `GET` | `/api/documents` · `/api/documents/:id` | Estado (`pending/processing/ready/failed`) y estadísticas de ingesta. |
 | `DELETE` | `/api/documents/:id` | Borra y poda del grafo lo que solo ese documento respaldaba. |
 | `POST` | `/api/documents/:id/retry` | Reintenta una ingesta fallida. |

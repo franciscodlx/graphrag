@@ -5,7 +5,11 @@ import { z, ZodError } from 'zod';
 import { type BuildCommunities } from '../../application/communities/build-communities.js';
 import { type ManageDocuments } from '../../application/documents/manage-documents.js';
 import { type ExploreGraph } from '../../application/graph/explore-graph.js';
-import { type SubmitDocument } from '../../application/ingestion/submit-document.js';
+import { type ImportDocument, type ImportResult } from '../../application/ingestion/import-document.js';
+import {
+  type SubmitDocument,
+  type SubmitDocumentResult,
+} from '../../application/ingestion/submit-document.js';
 import { type HealthCheck, type Logger } from '../../application/ports/system.js';
 import { type AnswerQuestion, QUESTION_LIMITS } from '../../application/query/answer-question.js';
 import { DOCUMENT_LIMITS } from '../../domain/documents/document.js';
@@ -15,7 +19,10 @@ import {
   DomainError,
   ModelRefusalError,
   NotFoundError,
+  PayloadTooLargeError,
   ProviderError,
+  SourceUnavailableError,
+  UnsupportedFormatError,
   ValidationError,
 } from '../../domain/shared/errors.js';
 import { toContextEvent, toQueryResponse, toSubgraphResponse } from './serializers.js';
@@ -25,6 +32,9 @@ const SSE_HEARTBEAT_MS = 15_000;
 
 export interface HttpDependencies {
   readonly submitDocument: SubmitDocument;
+  readonly importDocument: ImportDocument;
+  /** Tamaño máximo de un fichero subido a `/api/documents/import`. */
+  readonly importMaxBytes: number;
   readonly manageDocuments: ManageDocuments;
   readonly answerQuestion: AnswerQuestion;
   readonly exploreGraph: ExploreGraph;
@@ -42,6 +52,27 @@ const SubmitBody = z.object({
   content: z.string().min(1).max(DOCUMENT_LIMITS.contentMax),
   source: z.string().max(1000).nullish(),
 });
+
+const ImportUrlBody = z.object({
+  url: z.string().min(1).max(2048),
+  title: z.string().min(1).max(DOCUMENT_LIMITS.titleMax).nullish(),
+});
+
+const ImportQuery = z.object({
+  filename: z.string().min(1).max(255).optional(),
+  title: z.string().min(1).max(DOCUMENT_LIMITS.titleMax).optional(),
+});
+
+/** Respuesta común de alta/importación: el documento sin su contenido ni hash. */
+function documentResponse(result: SubmitDocumentResult | ImportResult): Record<string, unknown> {
+  const { content: _c, contentHash: _h, ...document } = result.document;
+  return {
+    document,
+    duplicate: result.duplicate,
+    replaced: result.replaced,
+    ...('format' in result ? { format: result.format, characters: result.characters } : {}),
+  };
+}
 
 const QueryBody = z.object({
   question: z.string().min(QUESTION_LIMITS.min).max(QUESTION_LIMITS.max),
@@ -98,10 +129,30 @@ export function createApp(deps: HttpDependencies): Express {
   api.post('/documents', write, async (req, res) => {
     const body = SubmitBody.parse(req.body);
     const result = await deps.submitDocument.execute(body);
-    const { content: _c, contentHash: _h, ...document } = result.document;
-    res
-      .status(result.duplicate ? 200 : 202)
-      .json({ document, duplicate: result.duplicate, replaced: result.replaced });
+    res.status(result.duplicate ? 200 : 202).json(documentResponse(result));
+  });
+  // Fichero en bruto en el cuerpo (PDF, DOCX, HTML, Markdown, texto); nombre y título por query.
+  api.post(
+    '/documents/import',
+    write,
+    express.raw({ type: () => true, limit: deps.importMaxBytes }),
+    async (req, res) => {
+      const query = ImportQuery.parse(req.query);
+      const bytes: unknown = req.body;
+      if (!(bytes instanceof Buffer) || !bytes.length)
+        throw new ValidationError('Envía el fichero en el cuerpo.');
+      const result = await deps.importDocument.fromFile({
+        bytes: new Uint8Array(bytes),
+        mediaType: req.get('content-type') ?? null,
+        filename: query.filename ?? null,
+        title: query.title ?? null,
+      });
+      res.status(result.duplicate ? 200 : 202).json(documentResponse(result));
+    },
+  );
+  api.post('/documents/import-url', write, async (req, res) => {
+    const result = await deps.importDocument.fromUrl(ImportUrlBody.parse(req.body));
+    res.status(result.duplicate ? 200 : 202).json(documentResponse(result));
   });
   api.get('/documents', async (_req, res) => {
     res.json({ documents: await deps.manageDocuments.list() });
@@ -292,7 +343,9 @@ function statusOf(error: DomainError): number {
   if (error instanceof NotFoundError) return 404;
   if (error instanceof ConflictError) return 409;
   if (error instanceof ModelRefusalError) return 422;
-  if (error instanceof ProviderError) return 502;
+  if (error instanceof ProviderError || error instanceof SourceUnavailableError) return 502;
+  if (error instanceof UnsupportedFormatError) return 415;
+  if (error instanceof PayloadTooLargeError) return 413;
   return 400;
 }
 

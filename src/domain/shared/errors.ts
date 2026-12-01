@@ -43,3 +43,18 @@ export class ModelRefusalError extends DomainError {
     super(message);
   }
 }
+
+/** Formato de fichero que no sabemos convertir a texto. */
+export class UnsupportedFormatError extends DomainError {
+  readonly code = 'unsupported_format';
+}
+
+/** El contenido supera el tamaño máximo admitido. */
+export class PayloadTooLargeError extends DomainError {
+  readonly code = 'payload_too_large';
+}
+
+/** No se pudo obtener un recurso remoto (DNS, timeout, estado HTTP no 2xx). */
+export class SourceUnavailableError extends DomainError {
+  readonly code = 'source_unavailable';
+}

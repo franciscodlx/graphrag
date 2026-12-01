@@ -2,7 +2,9 @@ import { BuildCommunities } from '../../src/application/communities/build-commun
 import { ManageDocuments } from '../../src/application/documents/manage-documents.js';
 import { ExploreGraph } from '../../src/application/graph/explore-graph.js';
 import { ProcessDocument } from '../../src/application/ingestion/process-document.js';
+import { ImportDocument } from '../../src/application/ingestion/import-document.js';
 import { SubmitDocument } from '../../src/application/ingestion/submit-document.js';
+import { DefaultTextExtractor } from '../../src/infrastructure/importing/text-extractor.js';
 import { type AnswerGenerator, type KnowledgeExtractor } from '../../src/application/ports/ai.js';
 import { type IngestionQueue } from '../../src/application/ports/jobs.js';
 import {
@@ -18,7 +20,14 @@ import { silentLogger } from '../../src/infrastructure/logging/pino-logger.js';
 import { MemoryStore } from '../../src/infrastructure/persistence/memory/memory-store.js';
 import { sha256Hasher } from '../../src/infrastructure/system/system.js';
 import { TRIPLES } from './corpus.js';
-import { EchoAnswerGenerator, fakeSummarizer, fixedClock, sequentialIds, tripleExtractor } from './fakes.js';
+import {
+  EchoAnswerGenerator,
+  FakeUrlFetcher,
+  fakeSummarizer,
+  fixedClock,
+  sequentialIds,
+  tripleExtractor,
+} from './fakes.js';
 
 export interface Repositories {
   documents: DocumentRepository;
@@ -46,6 +55,7 @@ export function buildHarness(
     generator?: AnswerGenerator;
     mergeThreshold?: number;
     ids?: { next(): string };
+    fetcher?: FakeUrlFetcher;
   } = {},
 ) {
   const repos = options.repos ?? memoryRepositories();
@@ -67,6 +77,8 @@ export function buildHarness(
     },
   );
   const queue: IngestionQueue = new InProcessQueue((id) => processDocument.execute(id), 1, silentLogger);
+  const submit = new SubmitDocument({ ...repos, queue, hasher: sha256Hasher, ...base });
+  const fetcher = options.fetcher ?? new FakeUrlFetcher();
 
   return {
     repos,
@@ -75,7 +87,14 @@ export function buildHarness(
     generator,
     queue,
     processDocument,
-    submit: new SubmitDocument({ ...repos, queue, hasher: sha256Hasher, ...base }),
+    submit,
+    fetcher,
+    importer: new ImportDocument({
+      submit,
+      extractor: new DefaultTextExtractor(),
+      fetcher,
+      logger: silentLogger,
+    }),
     manage: new ManageDocuments({ documents: repos.documents, graph: repos.graph, queue, clock }),
     answer: new AnswerQuestion(
       { ...repos, embedder, generator, ...base },

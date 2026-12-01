@@ -1,3 +1,5 @@
+import { type FetchedResource, type UrlFetcher } from '../../src/application/ports/importing.js';
+import { SourceUnavailableError } from '../../src/domain/shared/errors.js';
 import {
   type AnswerGenerator,
   type AnswerOptions,
@@ -91,4 +93,17 @@ export function fixedClock(start = new Date('2026-01-01T00:00:00Z')): Clock & { 
       t += ms;
     },
   };
+}
+
+/** Descargador en memoria: URL → recurso. Las URLs no registradas responden como un 404. */
+export class FakeUrlFetcher implements UrlFetcher {
+  readonly requested: string[] = [];
+  constructor(readonly resources: Record<string, Omit<FetchedResource, 'url'>> = {}) {}
+
+  fetch(url: URL): Promise<FetchedResource> {
+    this.requested.push(url.href);
+    const resource = this.resources[url.href];
+    if (!resource) return Promise.reject(new SourceUnavailableError('La URL respondió 404.'));
+    return Promise.resolve({ ...resource, url: url.href });
+  }
 }

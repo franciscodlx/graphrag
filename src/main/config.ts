@@ -37,6 +37,11 @@ const schema = z
     ENTITY_MERGE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.93),
     /** Similitud mínima para aceptar una cita no literal (ADR-007); 1 = solo citas literales. */
     GROUNDING_MIN_SIMILARITY: z.coerce.number().min(0.75).max(1).default(0.85),
+    /** Importación de PDF/DOCX/URL (ADR-008). */
+    IMPORT_MAX_MB: z.coerce.number().min(1).max(100).default(20),
+    IMPORT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(20_000),
+    /** Solo desarrollo: permite importar URLs de localhost y redes privadas (desactiva la defensa SSRF). */
+    IMPORT_ALLOW_PRIVATE_NETWORKS: bool.default(false),
     DEFAULT_MAX_HOPS: z.coerce.number().int().min(1).max(3).default(2),
   })
   .superRefine((env, ctx) => {

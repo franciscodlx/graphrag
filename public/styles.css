@@ -413,3 +413,23 @@ dialog::backdrop {
     animation: none;
   }
 }
+
+.url-form {
+  margin-top: 0.5rem;
+  flex-wrap: wrap;
+}
+.url-form .grow {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.url-form input {
+  width: 100%;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
