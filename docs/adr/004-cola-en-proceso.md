@@ -1,6 +1,6 @@
 # ADR-004 — Cola de ingesta en proceso con estado durable en la base de datos
 
-**Estado:** aceptado (revisar al escalar a varias réplicas)
+**Estado:** reemplazado por ADR-009 con Postgres; sigue vigente con `STORAGE_DRIVER=memory` y en tests
 
 ## Contexto
 La ingesta tarda (una llamada al LLM por fragmento). La API debe responder enseguida.

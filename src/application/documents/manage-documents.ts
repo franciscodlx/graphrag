@@ -42,6 +42,6 @@ export class ManageDocuments {
     const document = await this.get(id);
     if (document.status !== 'failed') throw new ConflictError('Solo se reintentan documentos fallidos.');
     await this.deps.documents.updateStatus(id, 'pending', { error: null, at: this.deps.clock.now() });
-    this.deps.queue.enqueue(id);
+    await this.deps.queue.enqueue(id);
   }
 }

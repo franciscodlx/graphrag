@@ -38,7 +38,23 @@ pnpm demo                     # ingiere samples/, construye comunidades y compar
 Sin clave de Anthropic el servidor arranca y responde, pero la ingesta fallará (los documentos
 quedan en `failed` y se pueden reintentar desde la UI o con `POST /api/documents/:id/retry`).
 
-Todo en contenedores: `pnpm up` (Postgres + app; lee `.env`).
+Todo en contenedores: `pnpm up` (Postgres + API + 2 workers de ingesta; lee `.env`).
+
+## Cola de ingesta y réplicas
+
+Con Postgres la ingesta va por una cola durable **pg-boss** en la misma base de datos (ADR-009):
+
+- **Varias réplicas**: cada documento lo procesa una sola, y como mucho hay un trabajo vivo por
+  documento. `pnpm worker` lanza una réplica sin HTTP; en contenedores,
+  `docker compose --profile app up -d --scale worker=4`.
+- **Reintentos con espera exponencial** (15 s, 30 s, 60 s… hasta 10 min) solo ante fallos
+  transitorios: límite de uso, 5xx, red. Mientras tanto el documento sigue `pending` con el motivo.
+  Los errores definitivos (sin credenciales, petición inválida) no se reintentan.
+- **Cola de muertos** para lo descartado, y expiración de trabajos de réplicas caídas.
+- `GET /api/queue` y la cabecera de la UI muestran en cola / reintentando / activos / descartados.
+
+Variables: `QUEUE_DRIVER`, `QUEUE_CONSUME`, `INGEST_MAX_ATTEMPTS`, `INGEST_RETRY_DELAY_S`,
+`INGEST_RETRY_MAX_DELAY_S`, `INGEST_JOB_TIMEOUT_S` (ver `.env.example`).
 
 ## Formatos e importación por URL
 
@@ -97,6 +113,7 @@ todas las respuestas) y `report.json`. Formato del dataset y criterios: `docs/ad
 | `POST` | `/api/documents/:id/retry` | Reintenta una ingesta fallida. |
 | `POST` | `/api/query` | `{question, mode?, maxHops?}` → respuesta, citas (con evidencia) y subgrafo usado. |
 | `POST` | `/api/query/stream` | Igual, en streaming (SSE): `context` (subgrafo) → `delta`* (texto) → `done` (respuesta final con citas validadas) o `error`. |
+| `GET` | `/api/queue` | Estado de la cola de ingesta: `queued`, `retrying`, `active`, `dead`, `driver`, `consuming`. |
 | `GET` | `/api/graph?limit=` · `/api/graph/stats` · `/api/entities/:id/neighborhood` | Exploración del grafo. |
 | `GET/POST` | `/api/communities` · `/api/communities/rebuild` | Comunidades e informes. |
 | `GET` | `/healthz` · `/readyz` | Vida y disponibilidad (comprueba Postgres). |

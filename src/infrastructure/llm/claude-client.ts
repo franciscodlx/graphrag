@@ -104,7 +104,12 @@ export class ClaudeStructuredClient {
       throw new ModelRefusalError(`Claude declinó la operación "${operation}".`, category);
     }
     if (response.stop_reason === 'max_tokens') {
-      throw new ProviderError(`La respuesta de "${operation}" se truncó (max_tokens=${settings.maxTokens}).`);
+      throw new ProviderError(
+        `La respuesta de "${operation}" se truncó (max_tokens=${settings.maxTokens}).`,
+        {
+          retryable: false,
+        },
+      );
     }
     if (response.parsed_output === null) {
       throw new ProviderError(`La respuesta de "${operation}" no cumple el esquema esperado.`);
@@ -135,11 +140,13 @@ function translate(error: unknown, operation: string): Error {
   if (error instanceof Error && /resolve authentication method/i.test(error.message)) {
     return new ProviderError('No hay credenciales de Anthropic: define ANTHROPIC_API_KEY en .env.', {
       cause: error,
+      retryable: false,
     });
   }
   if (error instanceof Anthropic.AuthenticationError) {
     return new ProviderError('Credenciales de Anthropic inválidas o ausentes (ANTHROPIC_API_KEY).', {
       cause: error,
+      retryable: false,
     });
   }
   if (error instanceof Anthropic.RateLimitError) {
@@ -148,6 +155,7 @@ function translate(error: unknown, operation: string): Error {
   if (error instanceof Anthropic.BadRequestError) {
     return new ProviderError(`Petición rechazada por Anthropic en "${operation}": ${error.message}`, {
       cause: error,
+      retryable: false,
     });
   }
   if (error instanceof Anthropic.APIError) {

@@ -22,8 +22,8 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   logger.info('Apagando', { signal });
   server.close();
-  // Los documentos en curso quedan en 'processing' y se reanudan en el próximo arranque.
-  await Promise.race([container.queue.drain(), new Promise((r) => setTimeout(r, 10_000))]);
+  // La cola deja de tomar trabajos y espera (acotado) a los activos. Lo que quede a medias se
+  // reintenta: pg-boss lo expira y lo toma otra réplica; la cola en proceso lo recupera al arrancar.
   await container.close();
   process.exit(0);
 }

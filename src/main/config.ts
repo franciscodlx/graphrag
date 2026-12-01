@@ -34,6 +34,21 @@ const schema = z
     CHUNK_SIZE: z.coerce.number().int().min(200).default(1200),
     CHUNK_OVERLAP: z.coerce.number().int().min(0).default(150),
     INGEST_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+    /** Cola de ingesta (ADR-009). Por defecto pg-boss con Postgres y en proceso con memoria. */
+    QUEUE_DRIVER: z.enum(['in-process', 'pg-boss']).optional(),
+    /** false ⇒ esta réplica solo encola (API); procesan las réplicas `pnpm worker`. */
+    QUEUE_CONSUME: bool.default(true),
+    PGBOSS_SCHEMA: z
+      .string()
+      .regex(/^[a-z_][a-z0-9_]*$/)
+      .default('pgboss'),
+    /** Intentos totales por documento ante errores transitorios (1 = sin reintentos). */
+    INGEST_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
+    /** Espera base del primer reintento; se duplica en cada uno (con jitter) hasta el máximo. */
+    INGEST_RETRY_DELAY_S: z.coerce.number().int().min(1).max(3600).default(15),
+    INGEST_RETRY_MAX_DELAY_S: z.coerce.number().int().min(1).max(86_400).default(600),
+    /** Un trabajo activo más tiempo que esto se da por perdido (réplica caída) y se reintenta. */
+    INGEST_JOB_TIMEOUT_S: z.coerce.number().int().min(60).max(86_400).default(1800),
     ENTITY_MERGE_THRESHOLD: z.coerce.number().min(0.5).max(1).default(0.93),
     /** Similitud mínima para aceptar una cita no literal (ADR-007); 1 = solo citas literales. */
     GROUNDING_MIN_SIMILARITY: z.coerce.number().min(0.75).max(1).default(0.85),
@@ -50,6 +65,20 @@ const schema = z
         code: 'custom',
         path: ['DATABASE_URL'],
         message: 'Requerido con STORAGE_DRIVER=postgres',
+      });
+    }
+    if (env.QUEUE_DRIVER === 'pg-boss' && env.STORAGE_DRIVER !== 'postgres') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['QUEUE_DRIVER'],
+        message: 'pg-boss requiere STORAGE_DRIVER=postgres',
+      });
+    }
+    if (env.QUEUE_DRIVER === 'in-process' && !env.QUEUE_CONSUME) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['QUEUE_CONSUME'],
+        message: 'Con la cola en proceso nadie más procesaría los trabajos',
       });
     }
     if (env.EMBEDDINGS_DRIVER === 'voyage' && !env.VOYAGE_API_KEY) {
@@ -69,7 +98,11 @@ const schema = z
   });
 
 export type AppConfig = Readonly<
-  z.infer<typeof schema> & { extractionModel: string; embeddingModel: string }
+  z.infer<typeof schema> & {
+    extractionModel: string;
+    embeddingModel: string;
+    queueDriver: 'in-process' | 'pg-boss';
+  }
 >;
 
 const DEFAULT_EMBEDDING_MODEL = {
@@ -90,5 +123,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...cfg,
     extractionModel: cfg.CLAUDE_EXTRACTION_MODEL ?? cfg.CLAUDE_MODEL,
     embeddingModel: cfg.EMBEDDING_MODEL ?? DEFAULT_EMBEDDING_MODEL[cfg.EMBEDDINGS_DRIVER],
+    queueDriver: cfg.QUEUE_DRIVER ?? (cfg.STORAGE_DRIVER === 'postgres' ? 'pg-boss' : 'in-process'),
   };
 }

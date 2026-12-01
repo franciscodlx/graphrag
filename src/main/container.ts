@@ -23,6 +23,9 @@ import {
   VoyageEmbedder,
 } from '../infrastructure/embeddings/embedders.js';
 import { InProcessQueue } from '../infrastructure/jobs/in-process-queue.js';
+import { PgBossQueue } from '../infrastructure/jobs/pg-boss-queue.js';
+import { IngestionWorker } from '../application/ingestion/ingestion-worker.js';
+import { type IngestionHandler, type IngestionQueue } from '../application/ports/jobs.js';
 import {
   ClaudeAnswerGenerator,
   ClaudeAnswerJudge,
@@ -45,7 +48,7 @@ import { type AppConfig } from './config.js';
 export interface Container {
   readonly http: Omit<HttpDependencies, 'publicDir'>;
   readonly processDocument: ProcessDocument;
-  readonly queue: InProcessQueue;
+  readonly queue: IngestionQueue;
   readonly documents: DocumentRepository;
   /** Evaluación offline (CLI `pnpm eval`); el juez usa el modelo de respuesta. */
   readonly evaluation: RunEvaluation;
@@ -103,11 +106,13 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
       groundingMinSimilarity: config.GROUNDING_MIN_SIMILARITY,
     },
   );
-  const queue = new InProcessQueue(
-    (id) => processDocument.execute(id),
-    config.INGEST_CONCURRENCY,
-    logger.child({ component: 'queue' }),
-  );
+  const worker = new IngestionWorker({
+    process: processDocument,
+    documents,
+    clock: systemClock,
+    logger: logger.child({ component: 'worker' }),
+  });
+  const queue = await createQueue(config, (job) => worker.handle(job), logger.child({ component: 'queue' }));
 
   const submitDocument = new SubmitDocument({ documents, graph, queue, hasher: sha256Hasher, ...deps });
   const importMaxBytes = config.IMPORT_MAX_MB * 1024 * 1024;
@@ -160,8 +165,14 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
     healthChecks: storage.healthChecks,
     logger,
     apiToken: config.API_TOKEN,
+    queue,
     info: {
       storage: config.STORAGE_DRIVER,
+      queue: {
+        driver: config.queueDriver,
+        consume: config.queueDriver === 'in-process' || config.QUEUE_CONSUME,
+        maxAttempts: config.INGEST_MAX_ATTEMPTS,
+      },
       model: config.CLAUDE_MODEL,
       extractionModel: config.extractionModel,
       embeddings: {
@@ -191,12 +202,52 @@ export async function buildContainer(config: AppConfig, logger: Logger): Promise
     documents,
     evaluation,
     async resumeUnfinished() {
+      // Con pg-boss los trabajos ya son durables y `exclusive` ignora los que siguen vivos: esto solo
+      // recupera documentos sin trabajo (p. ej. creados con la cola en proceso antes de cambiar).
       const ids = await documents.listUnfinished();
-      for (const id of ids) queue.enqueue(id);
+      for (const id of ids) await queue.enqueue(id);
       return ids.length;
     },
-    close: () => storage.close(),
+    async close() {
+      await queue.stop();
+      await storage.close();
+    },
   };
+}
+
+async function createQueue(
+  config: AppConfig,
+  handler: IngestionHandler,
+  logger: Logger,
+): Promise<IngestionQueue> {
+  const retry = { maxAttempts: config.INGEST_MAX_ATTEMPTS };
+  if (config.queueDriver === 'in-process') {
+    return new InProcessQueue(
+      handler,
+      {
+        concurrency: config.INGEST_CONCURRENCY,
+        ...retry,
+        retryBaseMs: config.INGEST_RETRY_DELAY_S * 1000,
+        retryMaxMs: config.INGEST_RETRY_MAX_DELAY_S * 1000,
+      },
+      logger,
+    );
+  }
+  return PgBossQueue.start(
+    {
+      connectionString: config.DATABASE_URL ?? '',
+      schema: config.PGBOSS_SCHEMA,
+      consume: config.QUEUE_CONSUME,
+      concurrency: config.INGEST_CONCURRENCY,
+      ...retry,
+      retryDelaySeconds: config.INGEST_RETRY_DELAY_S,
+      retryDelayMaxSeconds: config.INGEST_RETRY_MAX_DELAY_S,
+      expireInSeconds: config.INGEST_JOB_TIMEOUT_S,
+      pollingIntervalSeconds: 2,
+    },
+    handler,
+    logger,
+  );
 }
 
 function createEmbedder(config: AppConfig, logger: Logger): Embedder {

@@ -1,6 +1,7 @@
 # Entorno local: Postgres 17 + pgvector (solo en 127.0.0.1) y, opcionalmente, la app.
 #   pnpm db:up   → solo la base de datos (desarrollo con `pnpm dev`)
-#   pnpm up      → base de datos + app en contenedor
+#   pnpm up      → base de datos + API + 2 workers de ingesta (cola pg-boss, ADR-009)
+#   docker compose --profile app up -d --scale worker=4   → más réplicas de procesamiento
 
 name: graphrag
 
@@ -36,10 +37,36 @@ services:
       STORAGE_DRIVER: postgres
       DATABASE_URL: postgres://graphrag:graphrag-local-only@postgres:5432/graphrag
       MODELS_CACHE_DIR: /app/.data/models
+      # La API solo encola; procesan los workers (se escalan aparte).
+      QUEUE_CONSUME: 'false'
     volumes:
       - models:/app/.data/models
     ports:
       - '127.0.0.1:7600:7600'
+
+  worker:
+    build: .
+    profiles: ['app']
+    command: ['node', '--enable-source-maps', 'dist/src/main/worker.js']
+    depends_on:
+      postgres: { condition: service_healthy }
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: development
+      STORAGE_DRIVER: postgres
+      DATABASE_URL: postgres://graphrag:graphrag-local-only@postgres:5432/graphrag
+      MODELS_CACHE_DIR: /app/.data/models
+    volumes:
+      - models:/app/.data/models
+    # Sin HTTP: el healthcheck de la imagen (GET /healthz) no aplica.
+    healthcheck:
+      disable: true
+    deploy:
+      replicas: 2
+    # Apagado ordenado: termina el trabajo en curso (hasta 10 s) antes del SIGKILL.
+    stop_grace_period: 15s
 
 volumes:
   pgdata:

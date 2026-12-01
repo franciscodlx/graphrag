@@ -3,6 +3,7 @@ import { ManageDocuments } from '../../src/application/documents/manage-document
 import { ExploreGraph } from '../../src/application/graph/explore-graph.js';
 import { ProcessDocument } from '../../src/application/ingestion/process-document.js';
 import { ImportDocument } from '../../src/application/ingestion/import-document.js';
+import { IngestionWorker } from '../../src/application/ingestion/ingestion-worker.js';
 import { SubmitDocument } from '../../src/application/ingestion/submit-document.js';
 import { DefaultTextExtractor } from '../../src/infrastructure/importing/text-extractor.js';
 import { type AnswerGenerator, type KnowledgeExtractor } from '../../src/application/ports/ai.js';
@@ -56,6 +57,7 @@ export function buildHarness(
     mergeThreshold?: number;
     ids?: { next(): string };
     fetcher?: FakeUrlFetcher;
+    maxAttempts?: number;
   } = {},
 ) {
   const repos = options.repos ?? memoryRepositories();
@@ -76,7 +78,18 @@ export function buildHarness(
       groundingMinSimilarity: 0.85,
     },
   );
-  const queue: IngestionQueue = new InProcessQueue((id) => processDocument.execute(id), 1, silentLogger);
+  const worker = new IngestionWorker({
+    process: processDocument,
+    documents: repos.documents,
+    clock,
+    logger: silentLogger,
+  });
+  // Esperas de reintento de milisegundos: los tests ejercitan el backoff sin esperar de verdad.
+  const queue: IngestionQueue = new InProcessQueue(
+    (job) => worker.handle(job),
+    { concurrency: 1, maxAttempts: options.maxAttempts ?? 3, retryBaseMs: 1, retryMaxMs: 4 },
+    silentLogger,
+  );
   const submit = new SubmitDocument({ ...repos, queue, hasher: sha256Hasher, ...base });
   const fetcher = options.fetcher ?? new FakeUrlFetcher();
 

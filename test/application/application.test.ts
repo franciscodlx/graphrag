@@ -2,9 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { InProcessQueue } from '../../src/infrastructure/jobs/in-process-queue.js';
 import { silentLogger } from '../../src/infrastructure/logging/pino-logger.js';
 import { type QueryEvent } from '../../src/application/query/answer-question.js';
-import { ConflictError, NotFoundError, ValidationError } from '../../src/domain/shared/errors.js';
-import { DOCS } from '../support/corpus.js';
-import { EchoAnswerGenerator, FakeExtractor } from '../support/fakes.js';
+import {
+  ConflictError,
+  ModelRefusalError,
+  NotFoundError,
+  ProviderError,
+  ValidationError,
+} from '../../src/domain/shared/errors.js';
+import { IngestionWorker, isRetryable } from '../../src/application/ingestion/ingestion-worker.js';
+import { type KnowledgeExtractor } from '../../src/application/ports/ai.js';
+import { type DocumentRepository } from '../../src/application/ports/repositories.js';
+import { backoffDelayMs } from '../../src/application/shared/backoff.js';
+import { DOCS, TRIPLES } from '../support/corpus.js';
+import { EchoAnswerGenerator, FakeExtractor, fixedClock, tripleExtractor } from '../support/fakes.js';
 import { buildHarness, ingest } from '../support/harness.js';
 
 const ALL = [DOCS.org, DOCS.contract, DOCS.incident];
@@ -115,7 +125,7 @@ describe('ingesta', () => {
     expect((await h.manage.list()).map((d) => d.title)).toEqual(['Organigrama v2']);
   });
 
-  it('marca el documento como fallido si el extractor falla y permite reintentar', async () => {
+  it('tras agotar los reintentos marca el documento como fallido y permite reintentarlo a mano', async () => {
     let fail = true;
     const extractor = new FakeExtractor(() => {
       if (fail) throw new Error('API caída');
@@ -124,7 +134,7 @@ describe('ingesta', () => {
     const h = buildHarness({ extractor });
     await ingest(h, [DOCS.org]);
     const [failed] = await h.manage.list();
-    expect(failed).toMatchObject({ status: 'failed', error: 'API caída' });
+    expect(failed).toMatchObject({ status: 'failed', error: 'API caída (tras 3 intentos)' });
 
     fail = false;
     await h.manage.retry(failed!.id);
@@ -302,26 +312,146 @@ describe('preguntas', () => {
 });
 
 describe('cola en proceso', () => {
-  it('respeta la concurrencia, no duplica trabajos y drena', async () => {
+  const settings = { concurrency: 2, maxAttempts: 3, retryBaseMs: 1, retryMaxMs: 4 };
+
+  it('respeta la concurrencia, no duplica trabajos vivos y drena', async () => {
     let running = 0;
     let peak = 0;
     const seen: string[] = [];
     const queue = new InProcessQueue(
-      async (id) => {
+      async ({ documentId }) => {
         running++;
         peak = Math.max(peak, running);
-        seen.push(id);
+        seen.push(documentId);
         await new Promise((r) => setTimeout(r, 5));
         running--;
-        if (id === 'boom') throw new Error('fallo');
+        return 'completed';
       },
-      2,
+      settings,
       silentLogger,
     );
-    for (const id of ['a', 'b', 'c', 'a', 'boom']) queue.enqueue(id);
+    for (const id of ['a', 'b', 'c', 'a']) await queue.enqueue(id);
     await queue.drain();
     expect(peak).toBe(2);
-    expect(seen.sort()).toEqual(['a', 'b', 'boom', 'c']);
+    expect(seen.sort()).toEqual(['a', 'b', 'c']);
     await expect(queue.drain()).resolves.toBeUndefined();
+  });
+
+  it('reintenta con espera hasta el máximo de intentos y luego lo da por muerto', async () => {
+    const attempts: number[] = [];
+    const queue = new InProcessQueue(
+      ({ attempt, maxAttempts }) => {
+        attempts.push(attempt);
+        expect(maxAttempts).toBe(3);
+        return Promise.resolve(attempt < 3 ? 'retry' : 'dead');
+      },
+      settings,
+      silentLogger,
+    );
+    await queue.enqueue('x');
+    expect((await queue.stats()).active + (await queue.stats()).queued).toBe(1);
+    await queue.drain();
+    expect(attempts).toEqual([1, 2, 3]);
+    expect(await queue.stats()).toMatchObject({ queued: 0, active: 0, dead: 1, driver: 'in-process' });
+  });
+
+  it('un documento en espera de reintento no se duplica al re-encolarlo; stop cancela los reintentos', async () => {
+    let calls = 0;
+    const queue = new InProcessQueue(
+      () => {
+        calls++;
+        return Promise.resolve('retry');
+      },
+      { ...settings, retryBaseMs: 60_000, retryMaxMs: 60_000 },
+      silentLogger,
+    );
+    await queue.enqueue('x');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await queue.stats()).toMatchObject({ retrying: 1, queued: 1 });
+    await queue.enqueue('x');
+    await queue.stop();
+    expect(calls).toBe(1);
+    expect(await queue.stats()).toMatchObject({ queued: 0, consuming: false });
+  });
+});
+
+describe('reintentos de ingesta', () => {
+  /** Falla las primeras `failures` llamadas y después extrae como siempre. */
+  const flaky = (failures: number, error: () => Error): KnowledgeExtractor => {
+    const real = tripleExtractor(TRIPLES);
+    let calls = 0;
+    return {
+      extract: (request) => (++calls <= failures ? Promise.reject(error()) : real.extract(request)),
+    };
+  };
+
+  it('backoff exponencial con jitter acotado', () => {
+    const s = { baseMs: 1000, maxMs: 10_000 };
+    expect(backoffDelayMs(1, s, () => 0)).toBe(500);
+    expect(backoffDelayMs(1, s, () => 1)).toBe(1000);
+    expect(backoffDelayMs(3, s, () => 1)).toBe(4000);
+    expect(backoffDelayMs(10, s, () => 1)).toBe(10_000);
+  });
+
+  it('clasifica errores: transitorio sí, definitivo no', () => {
+    expect(isRetryable(new ProviderError('429'))).toBe(true);
+    expect(isRetryable(new ProviderError('sin clave', { retryable: false }))).toBe(false);
+    expect(isRetryable(new ModelRefusalError('no', null))).toBe(false);
+    expect(isRetryable(new ValidationError('x'))).toBe(false);
+    expect(isRetryable(new Error('ECONNRESET'))).toBe(true);
+  });
+
+  it('un fallo transitorio se reintenta y el documento acaba ready', async () => {
+    const h = buildHarness({ extractor: flaky(2, () => new ProviderError('Límite de uso alcanzado')) });
+    await ingest(h, [DOCS.org]);
+    const [doc] = await h.manage.list();
+    expect(doc).toMatchObject({ status: 'ready', error: null });
+    expect(doc?.stats?.relations).toBeGreaterThan(0);
+  });
+
+  it('agotados los intentos queda failed con el motivo y el número de intentos', async () => {
+    const h = buildHarness({
+      extractor: flaky(99, () => new ProviderError('Anthropic 529')),
+      maxAttempts: 3,
+    });
+    await ingest(h, [DOCS.org]);
+    const [doc] = await h.manage.list();
+    expect(doc?.status).toBe('failed');
+    expect(doc?.error).toBe('Anthropic 529 (tras 3 intentos)');
+    expect(await h.queue.stats()).toMatchObject({ dead: 1, queued: 0 });
+  });
+
+  it('un error definitivo no se reintenta', async () => {
+    let calls = 0;
+    const extractor = new FakeExtractor(() => {
+      calls++;
+      throw new ProviderError('Credenciales inválidas', { retryable: false });
+    });
+    const h = buildHarness({ extractor });
+    await ingest(h, [DOCS.org]);
+    expect(calls).toBe(1);
+    const [doc] = await h.manage.list();
+    expect(doc).toMatchObject({ status: 'failed', error: 'Credenciales inválidas' });
+  });
+
+  it('mientras espera un reintento el documento sigue pending con el motivo', async () => {
+    const documents = { updates: [] as { status: string; error: string | null | undefined }[] };
+    const worker = new IngestionWorker({
+      process: { execute: () => Promise.reject(new ProviderError('timeout')) },
+      documents: {
+        updateStatus: (_id: string, status: string, details: { error?: string | null }) => {
+          documents.updates.push({ status, error: details.error });
+          return Promise.resolve();
+        },
+      } as unknown as DocumentRepository,
+      clock: fixedClock(),
+      logger: silentLogger,
+    });
+    expect(await worker.handle({ documentId: 'd', attempt: 1, maxAttempts: 2 })).toBe('retry');
+    expect(await worker.handle({ documentId: 'd', attempt: 2, maxAttempts: 2 })).toBe('dead');
+    expect(documents.updates).toEqual([
+      { status: 'pending', error: 'Intento 1/2 fallido: timeout Se reintentará.' },
+      { status: 'failed', error: 'timeout (tras 2 intentos)' },
+    ]);
   });
 });

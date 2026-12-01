@@ -33,6 +33,7 @@ export class LocalTransformersEmbedder implements Embedder {
     if (actual !== this.dimension) {
       throw new ProviderError(
         `El modelo ${this.modelId} devuelve ${actual} dimensiones; se esperaban ${this.dimension}.`,
+        { retryable: false },
       );
     }
     return vectors;
@@ -73,7 +74,11 @@ export class VoyageEmbedder implements Embedder {
       }),
       signal: AbortSignal.timeout(60_000),
     });
-    if (!response.ok) throw new ProviderError(`Voyage respondió ${response.status}.`);
+    if (!response.ok) {
+      // 429 y 5xx son transitorios; el resto (clave, petición) fallará igual al repetirlo.
+      const retryable = response.status === 429 || response.status >= 500;
+      throw new ProviderError(`Voyage respondió ${response.status}.`, { retryable });
+    }
     const body = (await response.json()) as { data: { embedding: number[]; index: number }[] };
     return body.data.sort((a, b) => a.index - b.index).map((d) => d.embedding);
   }

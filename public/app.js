@@ -67,7 +67,7 @@ const STATUS_LABEL = { pending: 'en cola', processing: 'procesando', ready: 'lis
 // --- Estadísticas y documentos ---------------------------------------------------------
 
 async function refreshStats() {
-  const s = await api('/graph/stats');
+  const [s, q] = await Promise.all([api('/graph/stats'), api('/queue').catch(() => null)]);
   const items = [
     ['Fragmentos', s.chunks],
     ['Entidades', s.entities],
@@ -75,6 +75,13 @@ async function refreshStats() {
     ['Citas', s.evidence],
     ['Comunidades', s.communities],
   ];
+  // Cola de ingesta: solo si hay algo que contar (en cola, reintentando, activos o descartados).
+  if (q && q.queued + q.active + q.dead > 0) {
+    const parts = [`${q.active} activos`, `${q.queued} en cola`];
+    if (q.retrying) parts.push(`${q.retrying} reintentando`);
+    if (q.dead) parts.push(`${q.dead} descartados`);
+    items.push(['Cola', parts.join(' · ')]);
+  }
   $('#stats').replaceChildren(...items.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
 }
 

@@ -50,6 +50,16 @@ conectar (SSRF y DNS rebinding), sigue las redirecciones a mano y acota tamaño 
 Es re-ejecutable: empieza limpiando restos de un intento anterior. El estado durable vive en
 `documents.status`; al arrancar se re-encolan los `pending/processing`.
 
+### Cola y reintentos (ADR-009)
+
+`SubmitDocument` → `IngestionQueue.enqueue(id)` → (réplica que lo toma) `IngestionWorker.handle` →
+`ProcessDocument`. El worker devuelve `completed`, `retry` (error transitorio con intentos
+restantes; el documento queda `pending` con el motivo) o `dead` (error definitivo o intentos
+agotados; el documento pasa a `failed`). Dos adaptadores con la misma semántica: `PgBossQueue`
+(Postgres, política `exclusive` por documento, backoff con jitter, cola de muertos, expiración de
+trabajos de réplicas caídas) e `InProcessQueue` (memoria y tests). Procesos: `server` (API y, si
+`QUEUE_CONSUME`, worker) y `worker` (solo worker, escalable).
+
 ## Consulta (`AnswerQuestion`)
 
 1. Embedding de la pregunta; búsqueda vectorial y léxica en paralelo, fusionadas con **RRF**.

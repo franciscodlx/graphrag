@@ -45,7 +45,7 @@ export class SubmitDocument {
       // Reenviar un documento que falló (p. ej. faltaba la clave de Anthropic) lo reintenta.
       const at = clock.now();
       await documents.updateStatus(existing.id, 'pending', { error: null, at });
-      queue.enqueue(existing.id);
+      await queue.enqueue(existing.id);
       logger.info('Documento fallido reenviado: se reintenta', { documentId: existing.id });
       return {
         document: { ...existing, status: 'pending', error: null, updatedAt: at },
@@ -80,7 +80,7 @@ export class SubmitDocument {
       updatedAt: now,
     };
     await documents.insert(document);
-    queue.enqueue(document.id);
+    await queue.enqueue(document.id);
     logger.info('Documento encolado', { documentId: document.id, title, chars: content.length });
     return { document, duplicate: false, replaced };
   }

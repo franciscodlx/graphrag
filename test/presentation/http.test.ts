@@ -32,6 +32,7 @@ function app(
     submitDocument: h.submit,
     importDocument: h.importer,
     importMaxBytes: 1024 * 1024,
+    queue: h.queue,
     manageDocuments: h.manage,
     answerQuestion: h.answer,
     exploreGraph: h.explore,

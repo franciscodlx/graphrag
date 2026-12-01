@@ -10,6 +10,7 @@ import {
   type SubmitDocument,
   type SubmitDocumentResult,
 } from '../../application/ingestion/submit-document.js';
+import { type IngestionQueue } from '../../application/ports/jobs.js';
 import { type HealthCheck, type Logger } from '../../application/ports/system.js';
 import { type AnswerQuestion, QUESTION_LIMITS } from '../../application/query/answer-question.js';
 import { DOCUMENT_LIMITS } from '../../domain/documents/document.js';
@@ -39,6 +40,7 @@ export interface HttpDependencies {
   readonly answerQuestion: AnswerQuestion;
   readonly exploreGraph: ExploreGraph;
   readonly buildCommunities: BuildCommunities;
+  readonly queue: Pick<IngestionQueue, 'stats'>;
   readonly healthChecks: readonly HealthCheck[];
   readonly logger: Logger;
   /** Si se define, las rutas de escritura exigen `Authorization: Bearer <token>`. */
@@ -153,6 +155,9 @@ export function createApp(deps: HttpDependencies): Express {
   api.post('/documents/import-url', write, async (req, res) => {
     const result = await deps.importDocument.fromUrl(ImportUrlBody.parse(req.body));
     res.status(result.duplicate ? 200 : 202).json(documentResponse(result));
+  });
+  api.get('/queue', async (_req, res) => {
+    res.json(await deps.queue.stats());
   });
   api.get('/documents', async (_req, res) => {
     res.json({ documents: await deps.manageDocuments.list() });

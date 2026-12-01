@@ -27,9 +27,19 @@ export class AuthenticationError extends DomainError {
   readonly code = 'unauthenticated';
 }
 
-/** Falla de un proveedor externo (LLM, embeddings) del que dependemos. */
+/**
+ * Falla de un proveedor externo (LLM, embeddings) del que dependemos. `retryable` distingue lo
+ * transitorio (límite de uso, 5xx, red) de lo que fallará igual al repetirlo (credenciales,
+ * petición inválida): la cola de ingesta solo reintenta lo primero.
+ */
 export class ProviderError extends DomainError {
   readonly code = 'provider_error';
+  readonly retryable: boolean;
+
+  constructor(message: string, options?: ErrorOptions & { retryable?: boolean }) {
+    super(message, options);
+    this.retryable = options?.retryable ?? true;
+  }
 }
 
 /** El modelo declinó la petición (stop_reason = refusal). No es reintentable tal cual. */

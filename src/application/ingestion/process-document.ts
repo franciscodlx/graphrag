@@ -146,9 +146,10 @@ export class ProcessDocument {
       logger.info('Documento ingerido', { ...stats });
       return stats;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await documents.updateStatus(documentId, 'failed', { error: message, at: clock.now() });
-      logger.error('Falló la ingesta', { error: message });
+      // El estado final (pending para reintentar o failed) lo decide IngestionWorker.
+      logger.warn('Falló el intento de ingesta', {
+        error: error instanceof Error ? error.message : String(error),
+      });
       throw error;
     }
   }
